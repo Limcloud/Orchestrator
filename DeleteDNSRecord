@@ -70,6 +70,7 @@ function Handler($context, $inputs) {
 $ErrorActionPreference = 'Stop'
 $aDeleted = $false
 $ptrDeleted = $false
+$ptrAbsentBeforeDelete = $false
 $exitCode = 0
 
 try {
@@ -166,10 +167,48 @@ try {
             -InputObject $record -Force -ErrorAction Stop
         $aDeleted = $true
     }
-    foreach ($record in $ptrRecords) {
-        Remove-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz `
-            -InputObject $record -Force -ErrorAction Stop
-        $ptrDeleted = $true
+    # El A puede desaparecer junto con su PTR por otro proceso o comportamiento
+    # del entorno. Reconsultar el nodo despues de eliminar el A.
+    $reverseAfterA = @(
+        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz -ErrorAction Stop |
+        Where-Object { $_.HostName -eq $rn }
+    )
+    $ptrAfterA = @($reverseAfterA | Where-Object { $_.RecordType -eq 'PTR' })
+    $otherAfterA = @($ptrAfterA | Where-Object {
+        $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -ne $fqdn
+    })
+    if (@($reverseAfterA | Where-Object { $_.RecordType -eq 'CNAME' }).Count -gt 0 -or
+        $otherAfterA.Count -gt 0) {
+        throw 'El nodo reverso cambió o contiene un conflicto. No se eliminó el PTR.'
+    }
+    $matchingPtr = @($ptrAfterA | Where-Object {
+        $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -eq $fqdn
+    })
+    if ($aDeleted -and $ptrRecords.Count -gt 0 -and $matchingPtr.Count -eq 0) {
+        $ptrAbsentBeforeDelete = $true
+    }
+    foreach ($record in $matchingPtr) {
+        try {
+            Remove-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz `
+                -InputObject $record -Force -ErrorAction Stop
+            $ptrDeleted = $true
+        }
+        catch {
+            $removeError = $_
+            # Solo tolerar 9714 si una consulta posterior confirma la ausencia.
+            if ([string]$removeError.FullyQualifiedErrorId -notmatch '^WIN32 9714(?:,|$)') {
+                throw
+            }
+            $stillPresent = @(
+                Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz -ErrorAction Stop |
+                Where-Object {
+                    $_.HostName -eq $rn -and $_.RecordType -eq 'PTR' -and
+                    $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -eq $fqdn
+                }
+            )
+            if ($stillPresent.Count -gt 0) { throw $removeError }
+            $ptrAbsentBeforeDelete = $true
+        }
     }
 
     # Reconsultar ambas zonas y comprobar que no queden las entradas solicitadas.
@@ -192,7 +231,7 @@ try {
     }
 
     $status = 'alreadyAbsent'
-    if ($aDeleted -or $ptrDeleted) { $status = 'deleted' }
+    if ($aDeleted -or $ptrDeleted -or $ptrAbsentBeforeDelete) { $status = 'deleted' }
     $result = @{
         success = $true
         status = $status
@@ -203,6 +242,7 @@ try {
         reverseName = $rn
         aDeleted = $aDeleted
         ptrDeleted = $ptrDeleted
+        ptrAbsentBeforeDelete = $ptrAbsentBeforeDelete
     }
 }
 catch {
@@ -212,6 +252,7 @@ catch {
         error = $_.Exception.Message
         aDeleted = $aDeleted
         ptrDeleted = $ptrDeleted
+        ptrAbsentBeforeDelete = $ptrAbsentBeforeDelete
     }
 }
 [Console]::Out.WriteLine(($result | ConvertTo-Json -Compress))
