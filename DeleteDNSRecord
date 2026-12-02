@@ -287,20 +287,35 @@ exit $exitCode
         }
 
         $launcher = @'
-$m = New-Object IO.MemoryStream
-$b = [Convert]::FromBase64String('__PAYLOAD__')
-$m.Write($b, 0, $b.Length)
-$m.Position = 0
-$g = New-Object IO.Compression.GZipStream($m, [IO.Compression.CompressionMode]::Decompress)
-$r = New-Object IO.StreamReader($g, [Text.Encoding]::UTF8)
+$ErrorActionPreference = 'Stop'
+$phase = 'decode'
 try {
-    $s = $r.ReadToEnd()
+    $m = New-Object IO.MemoryStream
+    try {
+        $b = [Convert]::FromBase64String('__PAYLOAD__')
+        $m.Write($b, 0, $b.Length)
+        $m.Position = 0
+        $phase = 'decompress'
+        $g = New-Object IO.Compression.GZipStream($m, [IO.Compression.CompressionMode]::Decompress)
+        $r = New-Object IO.StreamReader($g, [Text.Encoding]::UTF8)
+        try { $s = $r.ReadToEnd() } finally { $r.Dispose() }
+    } finally { $m.Dispose() }
+    $phase = 'parse'
+    $block = [scriptblock]::Create($s)
+    $phase = 'execute'
+    & $block
 }
-finally {
-    $r.Dispose()
-    $m.Dispose()
+catch {
+    $result = @{
+        success = $false
+        error = "Launcher phase: $phase. $($_.Exception.Message)"
+        aDeleted = $null
+        ptrDeleted = $null
+    }
+    [Console]::Out.WriteLine(($result | ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
+    exit 1
 }
-& ([scriptblock]::Create($s))
 '@
 
         $launcher = $launcher.Replace('__PAYLOAD__', $payload)
