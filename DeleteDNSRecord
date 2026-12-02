@@ -74,186 +74,95 @@ $ptrAbsentBeforeDelete = $false
 $exitCode = 0
 
 try {
-    $json = [Text.Encoding]::UTF8.GetString(
-        [Convert]::FromBase64String('__DATA__')
-    )
-    $p = $json | ConvertFrom-Json
+    $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__DATA__')) | ConvertFrom-Json
     Import-Module DnsServer -ErrorAction Stop
-
-    $o = $p.ip.Split('.')
     $fqdn = "$($p.name).$($p.zone)"
+    $octets = $p.ip.Split('.')
     $zones = @(Get-DnsServerZone -ComputerName $p.server -ErrorAction Stop)
-
-    if (-not ($zones | Where-Object {
-        $_.ZoneName -eq $p.zone -and -not $_.IsReverseLookupZone
-    })) {
-        throw "No existe la zona directa '$($p.zone)'. No se eliminaron registros."
+    if (-not ($zones | Where-Object { $_.ZoneName -eq $p.zone -and -not $_.IsReverseLookupZone })) {
+        throw "No existe la zona directa '$($p.zone)'."
     }
-
-    # Se buscan zonas reversas /24, /16 y /8, en ese orden.
-    $candidates = @(
-        "$($o[2]).$($o[1]).$($o[0]).in-addr.arpa"
-        "$($o[1]).$($o[0]).in-addr.arpa"
-        "$($o[0]).in-addr.arpa"
-    )
-    $rz = $null
-    foreach ($candidate in $candidates) {
-        if ($zones | Where-Object {
-            $_.IsReverseLookupZone -and $_.ZoneName -eq $candidate
-        }) {
-            $rz = $candidate
+    $reverseZone = $null
+    foreach ($zone in @("$($octets[2]).$($octets[1]).$($octets[0]).in-addr.arpa", "$($octets[1]).$($octets[0]).in-addr.arpa", "$($octets[0]).in-addr.arpa")) {
+        if ($zones | Where-Object { $_.IsReverseLookupZone -and $_.ZoneName -eq $zone }) {
+            $reverseZone = $zone
             break
         }
     }
-    if (-not $rz) {
-        throw "No existe una zona reversa compatible con la IP '$($p.ip)'. No se eliminaron registros."
+    if (-not $reverseZone) { throw "No existe una zona reversa compatible con '$($p.ip)'." }
+    $reverseFull = "$($octets[3]).$($octets[2]).$($octets[1]).$($octets[0]).in-addr.arpa"
+    $reverseName = $reverseFull.Substring(0, $reverseFull.Length - $reverseZone.Length - 1)
+
+    function Read-Node($zone, $name) {
+        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $zone -ErrorAction Stop |
+            Where-Object { $_.HostName -eq $name }
     }
-
-    $reverseName = "$($o[3]).$($o[2]).$($o[1]).$($o[0]).in-addr.arpa"
-    $rn = $reverseName.Substring(0, $reverseName.Length - $rz.Length - 1)
-
-    # Consultar la zona completa permite distinguir ausencia de errores de consulta.
-    $forward = @(
-        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $p.zone -ErrorAction Stop |
-        Where-Object { $_.HostName -eq $p.name }
-    )
-    $reverse = @(
-        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz -ErrorAction Stop |
-        Where-Object { $_.HostName -eq $rn }
-    )
-
+    function Check-Reverse($records) {
+        if (@($records | Where-Object { $_.RecordType -eq 'CNAME' }).Count -gt 0) {
+            throw 'Existe un CNAME en el nodo reverso.'
+        }
+        if (@($records | Where-Object {
+            $_.RecordType -eq 'PTR' -and $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -ne $fqdn
+        }).Count -gt 0) { throw "Existe un PTR hacia otro nombre para '$($p.ip)'." }
+    }
+    $forward = @(Read-Node $p.zone $p.name)
+    $reverse = @(Read-Node $reverseZone $reverseName)
+    if (@($forward | Where-Object { $_.RecordType -eq 'CNAME' }).Count -gt 0) {
+        throw 'Existe un CNAME en el nodo directo.'
+    }
+    if (@($forward | Where-Object {
+        $_.RecordType -eq 'A' -and $_.RecordData.IPv4Address.ToString() -ne $p.ip
+    }).Count -gt 0) { throw "Existe un registro A de '$fqdn' con otra IP." }
+    Check-Reverse $reverse
     $aRecords = @($forward | Where-Object { $_.RecordType -eq 'A' })
     $ptrRecords = @($reverse | Where-Object { $_.RecordType -eq 'PTR' })
-    $aliases = @(($forward + $reverse) | Where-Object { $_.RecordType -eq 'CNAME' })
 
-    if ($aliases.Count -gt 0) {
-        throw 'Existe un CNAME en el nombre directo o reverso solicitado. No se eliminaron registros.'
-    }
-    $otherA = @($aRecords | Where-Object { $_.RecordData.IPv4Address.ToString() -ne $p.ip })
-    $otherPtr = @($ptrRecords | Where-Object {
-        $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -ne $fqdn
-    })
-    if ($otherA.Count -gt 0) {
-        throw "El nombre '$fqdn' tiene un registro A con otra IP. No se eliminaron registros."
-    }
-    if ($otherPtr.Count -gt 0) {
-        throw "La IP '$($p.ip)' tiene un PTR hacia otro nombre. No se eliminaron registros."
-    }
-
-    if ($p.dryRun -eq $true) {
+    if ($p.dryRun) {
         $result = @{
-            success = $true
-            status = 'dryRun'
-            dryRun = $true
-            fqdn = $fqdn
-            ipAddress = $p.ip
-            reverseZone = $rz
-            reverseName = $rn
-            aFound = ($aRecords.Count -gt 0)
-            ptrFound = ($ptrRecords.Count -gt 0)
-            aWouldDelete = ($aRecords.Count -gt 0)
-            ptrWouldDelete = ($ptrRecords.Count -gt 0)
-            aDeleted = $false
-            ptrDeleted = $false
+            success = $true; status = 'dryRun'; dryRun = $true
+            fqdn = $fqdn; ipAddress = $p.ip; reverseZone = $reverseZone
+            aWouldDelete = ($aRecords.Count -gt 0); ptrWouldDelete = ($ptrRecords.Count -gt 0)
+            aDeleted = $false; ptrDeleted = $false
         }
-        [Console]::Out.WriteLine(($result | ConvertTo-Json -Compress))
-        [Console]::Out.Flush()
-        exit 0
-    }
-
-    # Se elimina el objeto completo para no borrar otros registros por nombre.
-    foreach ($record in $aRecords) {
-        Remove-DnsServerResourceRecord -ComputerName $p.server -ZoneName $p.zone `
-            -InputObject $record -Force -ErrorAction Stop
-        $aDeleted = $true
-    }
-    # El A puede desaparecer junto con su PTR por otro proceso o comportamiento
-    # del entorno. Reconsultar el nodo despues de eliminar el A.
-    $reverseAfterA = @(
-        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz -ErrorAction Stop |
-        Where-Object { $_.HostName -eq $rn }
-    )
-    $ptrAfterA = @($reverseAfterA | Where-Object { $_.RecordType -eq 'PTR' })
-    $otherAfterA = @($ptrAfterA | Where-Object {
-        $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -ne $fqdn
-    })
-    if (@($reverseAfterA | Where-Object { $_.RecordType -eq 'CNAME' }).Count -gt 0 -or
-        $otherAfterA.Count -gt 0) {
-        throw 'El nodo reverso cambió o contiene un conflicto. No se eliminó el PTR.'
-    }
-    $matchingPtr = @($ptrAfterA | Where-Object {
-        $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -eq $fqdn
-    })
-    if ($aDeleted -and $ptrRecords.Count -gt 0 -and $matchingPtr.Count -eq 0) {
-        $ptrAbsentBeforeDelete = $true
-    }
-    foreach ($record in $matchingPtr) {
-        try {
-            Remove-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz `
-                -InputObject $record -Force -ErrorAction Stop
-            $ptrDeleted = $true
+    } else {
+        foreach ($record in $aRecords) {
+            Remove-DnsServerResourceRecord -ComputerName $p.server -ZoneName $p.zone -InputObject $record -Force -ErrorAction Stop
+            $aDeleted = $true
         }
-        catch {
-            $removeError = $_
-            # Solo tolerar 9714 si una consulta posterior confirma la ausencia.
-            if ([string]$removeError.FullyQualifiedErrorId -notmatch '^WIN32 9714(?:,|$)') {
-                throw
+        $reverse = @(Read-Node $reverseZone $reverseName)
+        Check-Reverse $reverse
+        $currentPtr = @($reverse | Where-Object { $_.RecordType -eq 'PTR' })
+        if ($ptrRecords.Count -gt 0 -and $currentPtr.Count -eq 0) { $ptrAbsentBeforeDelete = $true }
+        foreach ($record in $currentPtr) {
+            try {
+                Remove-DnsServerResourceRecord -ComputerName $p.server -ZoneName $reverseZone -InputObject $record -Force -ErrorAction Stop
+                $ptrDeleted = $true
+            } catch {
+                $removeError = $_
+                if ([string]$removeError.FullyQualifiedErrorId -notmatch '^WIN32 9714(?:,|$)') { throw }
+                $reverse = @(Read-Node $reverseZone $reverseName)
+                Check-Reverse $reverse
+                if (@($reverse | Where-Object { $_.RecordType -eq 'PTR' }).Count -gt 0) { throw $removeError }
+                $ptrAbsentBeforeDelete = $true
             }
-            $stillPresent = @(
-                Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz -ErrorAction Stop |
-                Where-Object {
-                    $_.HostName -eq $rn -and $_.RecordType -eq 'PTR' -and
-                    $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -eq $fqdn
-                }
-            )
-            if ($stillPresent.Count -gt 0) { throw $removeError }
-            $ptrAbsentBeforeDelete = $true
+        }
+        $forward = @(Read-Node $p.zone $p.name)
+        $reverse = @(Read-Node $reverseZone $reverseName)
+        if (@($forward | Where-Object { $_.RecordType -eq 'A' -and $_.RecordData.IPv4Address.ToString() -eq $p.ip }).Count -gt 0 -or
+            @($reverse | Where-Object { $_.RecordType -eq 'PTR' -and $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -eq $fqdn }).Count -gt 0) {
+            throw 'La verificación falló: al menos uno de los registros aún existe.'
+        }
+        $status = 'alreadyAbsent'
+        if ($aDeleted -or $ptrDeleted -or $ptrAbsentBeforeDelete) { $status = 'deleted' }
+        $result = @{
+            success = $true; status = $status; dryRun = $false
+            fqdn = $fqdn; ipAddress = $p.ip; reverseZone = $reverseZone
+            aDeleted = $aDeleted; ptrDeleted = $ptrDeleted; ptrAbsentBeforeDelete = $ptrAbsentBeforeDelete
         }
     }
-
-    # Reconsultar ambas zonas y comprobar que no queden las entradas solicitadas.
-    $remainingA = @(
-        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $p.zone -ErrorAction Stop |
-        Where-Object {
-            $_.HostName -eq $p.name -and $_.RecordType -eq 'A' -and
-            $_.RecordData.IPv4Address.ToString() -eq $p.ip
-        }
-    )
-    $remainingPtr = @(
-        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz -ErrorAction Stop |
-        Where-Object {
-            $_.HostName -eq $rn -and $_.RecordType -eq 'PTR' -and
-            $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -eq $fqdn
-        }
-    )
-    if ($remainingA.Count -gt 0 -or $remainingPtr.Count -gt 0) {
-        throw 'La verificación falló: aún existe al menos uno de los registros solicitados.'
-    }
-
-    $status = 'alreadyAbsent'
-    if ($aDeleted -or $ptrDeleted -or $ptrAbsentBeforeDelete) { $status = 'deleted' }
-    $result = @{
-        success = $true
-        status = $status
-        dryRun = $false
-        fqdn = $fqdn
-        ipAddress = $p.ip
-        reverseZone = $rz
-        reverseName = $rn
-        aDeleted = $aDeleted
-        ptrDeleted = $ptrDeleted
-        ptrAbsentBeforeDelete = $ptrAbsentBeforeDelete
-    }
-}
-catch {
+} catch {
     $exitCode = 1
-    $result = @{
-        success = $false
-        error = $_.Exception.Message
-        aDeleted = $aDeleted
-        ptrDeleted = $ptrDeleted
-        ptrAbsentBeforeDelete = $ptrAbsentBeforeDelete
-    }
+    $result = @{ success = $false; error = $_.Exception.Message; aDeleted = $aDeleted; ptrDeleted = $ptrDeleted; ptrAbsentBeforeDelete = $ptrAbsentBeforeDelete }
 }
 [Console]::Out.WriteLine(($result | ConvertTo-Json -Compress))
 [Console]::Out.Flush()
@@ -263,6 +172,8 @@ exit $exitCode
         $guestScript = $guestScript.Replace('__DATA__', $encodedParameters)
 
         # Comprimir el script para enviarlo mediante VMware Tools.
+        # Reducir el texto enviado a VMware Tools sin cambiar la lógica.
+        $guestScript = [regex]::Replace($guestScript, '(?m)^[ \t]*#.*(?:\r?\n|$)', '')
         $scriptBytes = [Text.Encoding]::UTF8.GetBytes($guestScript)
         $memory = [IO.MemoryStream]::new()
 
@@ -287,34 +198,18 @@ exit $exitCode
         }
 
         $launcher = @'
-$ErrorActionPreference = 'Stop'
-$phase = 'decode'
 try {
-    $m = New-Object IO.MemoryStream
-    try {
-        $b = [Convert]::FromBase64String('__PAYLOAD__')
-        $m.Write($b, 0, $b.Length)
-        $m.Position = 0
-        $phase = 'decompress'
-        $g = New-Object IO.Compression.GZipStream($m, [IO.Compression.CompressionMode]::Decompress)
-        $r = New-Object IO.StreamReader($g, [Text.Encoding]::UTF8)
-        try { $s = $r.ReadToEnd() } finally { $r.Dispose() }
-    } finally { $m.Dispose() }
-    $phase = 'parse'
-    $block = [scriptblock]::Create($s)
-    $phase = 'execute'
-    & $block
-}
-catch {
-    $result = @{
-        success = $false
-        error = "Launcher phase: $phase. $($_.Exception.Message)"
-        aDeleted = $null
-        ptrDeleted = $null
-    }
-    [Console]::Out.WriteLine(($result | ConvertTo-Json -Compress))
-    [Console]::Out.Flush()
-    exit 1
+$m=New-Object IO.MemoryStream
+$b=[Convert]::FromBase64String('__PAYLOAD__')
+$m.Write($b,0,$b.Length)
+$m.Position=0
+$g=New-Object IO.Compression.GZipStream($m,[IO.Compression.CompressionMode]::Decompress)
+$r=New-Object IO.StreamReader($g,[Text.Encoding]::UTF8)
+try { $s=$r.ReadToEnd() } finally { $r.Dispose(); $m.Dispose() }
+& ([scriptblock]::Create($s))
+} catch {
+[Console]::Out.WriteLine((@{success=$false;error="Launcher: $($_.Exception.Message)";aDeleted=$null;ptrDeleted=$null}|ConvertTo-Json -Compress))
+exit 1
 }
 '@
 
