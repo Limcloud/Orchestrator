@@ -1,0 +1,339 @@
+function Handler($context, $inputs) {
+    $ErrorActionPreference = 'Stop'
+    $connection = $null
+
+    try {
+        # Validar inputs obligatorios.
+        $requiredInputs = @(
+            'vCenter'
+            'vCenterUsername'
+            'vCenterPassword'
+            'executionVmName'
+            'guestUsername'
+            'guestPassword'
+            'dnsServer'
+            'zoneName'
+            'recordName'
+            'ipAddress'
+        )
+
+        foreach ($inputName in $requiredInputs) {
+            if ([string]::IsNullOrWhiteSpace([string]$inputs.$inputName)) {
+                throw "El input '$inputName' es obligatorio."
+            }
+        }
+
+        $recordName = ([string]$inputs.recordName).Trim().ToLowerInvariant()
+        $zoneName = ([string]$inputs.zoneName).Trim().TrimEnd('.').ToLowerInvariant()
+        $ipAddress = ([string]$inputs.ipAddress).Trim()
+
+        # recordName debe ser el nombre corto del servidor.
+        if ($recordName -notmatch '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$') {
+            throw "recordName debe ser un nombre corto válido, sin dominio."
+        }
+
+        # Validar una dirección IPv4.
+        if ($ipAddress -notmatch '^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$') {
+            throw "La dirección '$ipAddress' no es una IPv4 válida."
+        }
+
+        foreach ($octet in $ipAddress.Split('.')) {
+            if ([int]$octet -gt 255) {
+                throw "La dirección '$ipAddress' no es una IPv4 válida."
+            }
+        }
+
+        # Por defecto solo simula; para eliminar se debe enviar dryRun = false.
+        $dryRun = $true
+        if ($null -ne $inputs.dryRun) {
+            $dryRunText = ([string]$inputs.dryRun).Trim()
+            if (-not [bool]::TryParse($dryRunText, [ref]$dryRun)) {
+                throw "El input 'dryRun' debe ser true o false."
+            }
+        }
+
+        # Datos enviados al script del guest.
+        $parameters = @{
+            server = ([string]$inputs.dnsServer).Trim()
+            zone   = $zoneName
+            name   = $recordName
+            ip     = $ipAddress
+            dryRun = $dryRun
+        } | ConvertTo-Json -Compress
+
+        $encodedParameters = [Convert]::ToBase64String(
+            [Text.Encoding]::UTF8.GetBytes($parameters)
+        )
+
+        # Script ejecutado dentro de la VM Windows.
+        $guestScript = @'
+$ErrorActionPreference = 'Stop'
+$aDeleted = $false
+$ptrDeleted = $false
+$exitCode = 0
+
+try {
+    $json = [Text.Encoding]::UTF8.GetString(
+        [Convert]::FromBase64String('__DATA__')
+    )
+    $p = $json | ConvertFrom-Json
+    Import-Module DnsServer -ErrorAction Stop
+
+    $o = $p.ip.Split('.')
+    $fqdn = "$($p.name).$($p.zone)"
+    $zones = @(Get-DnsServerZone -ComputerName $p.server -ErrorAction Stop)
+
+    if (-not ($zones | Where-Object {
+        $_.ZoneName -eq $p.zone -and -not $_.IsReverseLookupZone
+    })) {
+        throw "No existe la zona directa '$($p.zone)'. No se eliminaron registros."
+    }
+
+    # Se buscan zonas reversas /24, /16 y /8, en ese orden.
+    $candidates = @(
+        "$($o[2]).$($o[1]).$($o[0]).in-addr.arpa"
+        "$($o[1]).$($o[0]).in-addr.arpa"
+        "$($o[0]).in-addr.arpa"
+    )
+    $rz = $null
+    foreach ($candidate in $candidates) {
+        if ($zones | Where-Object {
+            $_.IsReverseLookupZone -and $_.ZoneName -eq $candidate
+        }) {
+            $rz = $candidate
+            break
+        }
+    }
+    if (-not $rz) {
+        throw "No existe una zona reversa compatible con la IP '$($p.ip)'. No se eliminaron registros."
+    }
+
+    $reverseName = "$($o[3]).$($o[2]).$($o[1]).$($o[0]).in-addr.arpa"
+    $rn = $reverseName.Substring(0, $reverseName.Length - $rz.Length - 1)
+
+    # Consultar la zona completa permite distinguir ausencia de errores de consulta.
+    $forward = @(
+        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $p.zone -ErrorAction Stop |
+        Where-Object { $_.HostName -eq $p.name }
+    )
+    $reverse = @(
+        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz -ErrorAction Stop |
+        Where-Object { $_.HostName -eq $rn }
+    )
+
+    $aRecords = @($forward | Where-Object { $_.RecordType -eq 'A' })
+    $ptrRecords = @($reverse | Where-Object { $_.RecordType -eq 'PTR' })
+    $aliases = @(($forward + $reverse) | Where-Object { $_.RecordType -eq 'CNAME' })
+
+    if ($aliases.Count -gt 0) {
+        throw 'Existe un CNAME en el nombre directo o reverso solicitado. No se eliminaron registros.'
+    }
+    $otherA = @($aRecords | Where-Object { $_.RecordData.IPv4Address.ToString() -ne $p.ip })
+    $otherPtr = @($ptrRecords | Where-Object {
+        $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -ne $fqdn
+    })
+    if ($otherA.Count -gt 0) {
+        throw "El nombre '$fqdn' tiene un registro A con otra IP. No se eliminaron registros."
+    }
+    if ($otherPtr.Count -gt 0) {
+        throw "La IP '$($p.ip)' tiene un PTR hacia otro nombre. No se eliminaron registros."
+    }
+
+    if ($p.dryRun -eq $true) {
+        $result = @{
+            success = $true
+            status = 'dryRun'
+            dryRun = $true
+            fqdn = $fqdn
+            ipAddress = $p.ip
+            reverseZone = $rz
+            reverseName = $rn
+            aFound = ($aRecords.Count -gt 0)
+            ptrFound = ($ptrRecords.Count -gt 0)
+            aWouldDelete = ($aRecords.Count -gt 0)
+            ptrWouldDelete = ($ptrRecords.Count -gt 0)
+            aDeleted = $false
+            ptrDeleted = $false
+        }
+        [Console]::Out.WriteLine(($result | ConvertTo-Json -Compress))
+        [Console]::Out.Flush()
+        exit 0
+    }
+
+    # Se elimina el objeto completo para no borrar otros registros por nombre.
+    foreach ($record in $aRecords) {
+        Remove-DnsServerResourceRecord -ComputerName $p.server -ZoneName $p.zone `
+            -InputObject $record -Force -ErrorAction Stop
+        $aDeleted = $true
+    }
+    foreach ($record in $ptrRecords) {
+        Remove-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz `
+            -InputObject $record -Force -ErrorAction Stop
+        $ptrDeleted = $true
+    }
+
+    # Reconsultar ambas zonas y comprobar que no queden las entradas solicitadas.
+    $remainingA = @(
+        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $p.zone -ErrorAction Stop |
+        Where-Object {
+            $_.HostName -eq $p.name -and $_.RecordType -eq 'A' -and
+            $_.RecordData.IPv4Address.ToString() -eq $p.ip
+        }
+    )
+    $remainingPtr = @(
+        Get-DnsServerResourceRecord -ComputerName $p.server -ZoneName $rz -ErrorAction Stop |
+        Where-Object {
+            $_.HostName -eq $rn -and $_.RecordType -eq 'PTR' -and
+            $_.RecordData.PtrDomainName.TrimEnd('.').ToLowerInvariant() -eq $fqdn
+        }
+    )
+    if ($remainingA.Count -gt 0 -or $remainingPtr.Count -gt 0) {
+        throw 'La verificación falló: aún existe al menos uno de los registros solicitados.'
+    }
+
+    $status = 'alreadyAbsent'
+    if ($aDeleted -or $ptrDeleted) { $status = 'deleted' }
+    $result = @{
+        success = $true
+        status = $status
+        dryRun = $false
+        fqdn = $fqdn
+        ipAddress = $p.ip
+        reverseZone = $rz
+        reverseName = $rn
+        aDeleted = $aDeleted
+        ptrDeleted = $ptrDeleted
+    }
+}
+catch {
+    $exitCode = 1
+    $result = @{
+        success = $false
+        error = $_.Exception.Message
+        aDeleted = $aDeleted
+        ptrDeleted = $ptrDeleted
+    }
+}
+[Console]::Out.WriteLine(($result | ConvertTo-Json -Compress))
+[Console]::Out.Flush()
+exit $exitCode
+'@
+
+        $guestScript = $guestScript.Replace('__DATA__', $encodedParameters)
+
+        # Comprimir el script para enviarlo mediante VMware Tools.
+        $scriptBytes = [Text.Encoding]::UTF8.GetBytes($guestScript)
+        $memory = [IO.MemoryStream]::new()
+
+        try {
+            $gzip = [IO.Compression.GZipStream]::new(
+                $memory,
+                [IO.Compression.CompressionMode]::Compress,
+                $true
+            )
+
+            try {
+                $gzip.Write($scriptBytes, 0, $scriptBytes.Length)
+            }
+            finally {
+                $gzip.Dispose()
+            }
+
+            $payload = [Convert]::ToBase64String($memory.ToArray())
+        }
+        finally {
+            $memory.Dispose()
+        }
+
+        $launcher = @'
+$m = New-Object IO.MemoryStream
+$b = [Convert]::FromBase64String('__PAYLOAD__')
+$m.Write($b, 0, $b.Length)
+$m.Position = 0
+$g = New-Object IO.Compression.GZipStream($m, [IO.Compression.CompressionMode]::Decompress)
+$r = New-Object IO.StreamReader($g, [Text.Encoding]::UTF8)
+try {
+    $s = $r.ReadToEnd()
+}
+finally {
+    $r.Dispose()
+    $m.Dispose()
+}
+& ([scriptblock]::Create($s))
+'@
+
+        $launcher = $launcher.Replace('__PAYLOAD__', $payload)
+
+        Set-PowerCLIConfiguration `
+            -InvalidCertificateAction Ignore `
+            -Scope Session `
+            -Confirm:$false | Out-Null
+
+        $connection = Connect-VIServer `
+            -Server $inputs.vCenter `
+            -User $inputs.vCenterUsername `
+            -Password $inputs.vCenterPassword `
+            -NotDefault `
+            -ErrorAction Stop
+
+        $executionVmName = ([string]$inputs.executionVmName).Trim()
+
+        $vms = @(
+            Get-VM `
+                -Server $connection `
+                -Name $executionVmName `
+                -ErrorAction Stop |
+            Where-Object { $_.Name -eq $executionVmName }
+        )
+
+        if ($vms.Count -ne 1) {
+            throw "Se esperaba una sola VM llamada '$executionVmName'; se encontraron $($vms.Count)."
+        }
+
+        Write-Host "Ejecutando validación o eliminación de A y PTR desde '$executionVmName'."
+
+        $execution = Invoke-VMScript `
+            -Server $connection `
+            -VM $vms[0] `
+            -GuestUser $inputs.guestUsername `
+            -GuestPassword $inputs.guestPassword `
+            -ScriptType PowerShell `
+            -ScriptText $launcher `
+            -ToolsWaitSecs 60 `
+            -ErrorAction Stop
+
+        $output = ([string]$execution.ScriptOutput).Trim()
+
+        if ([string]::IsNullOrWhiteSpace($output)) {
+            throw "La ejecución remota no devolvió resultado. ExitCode: $($execution.ExitCode). Revise el DNS antes de reintentar; no se pudo determinar si hubo cambios."
+        }
+
+        Write-Host $output
+
+        try {
+            $result = $output | ConvertFrom-Json -ErrorAction Stop
+        }
+        catch {
+            throw "La ejecución remota devolvió una respuesta que no es JSON válido. Revise el resultado registrado."
+        }
+
+        if ($execution.ExitCode -ne 0 -or $result.success -ne $true) {
+            throw "Error DNS: $($result.error) A eliminado: $($result.aDeleted). PTR eliminado: $($result.ptrDeleted)."
+        }
+
+        return $output
+    }
+    finally {
+        if ($null -ne $connection) {
+            try {
+                Disconnect-VIServer `
+                    -Server $connection `
+                    -Confirm:$false `
+                    -ErrorAction Stop | Out-Null
+            }
+            catch {
+                Write-Warning "No se pudo cerrar la conexión con vCenter: $($_.Exception.Message)"
+            }
+        }
+    }
+}
