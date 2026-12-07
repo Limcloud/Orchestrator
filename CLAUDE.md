@@ -9,6 +9,10 @@ Enseñar a clientes a usar **módulos externos de PowerShell** en acciones de vR
 ImportExcel es solo el ejemplo: el cliente debe poder repetir el procedimiento con cualquier
 módulo. Prioridades: **claridad y código corto** sobre funcionalidad.
 
+- **Restricción air-gapped:** ni vRO ni las estaciones internas del cliente tienen Internet.
+  Opción principal: módulo dentro del ZIP de la acción. Ningún laboratorio principal ni el
+  ejercicio final pueden requerir Internet en el ambiente del cliente; todo se prepara y
+  transfiere antes (ZIP + `.sha256` + `.manifest.txt` + licencias).
 - Material principal: `PowerShellExternalModules/` (guía + laboratorios).
 - Ejemplo avanzado: `ExcelEmailReport/` (no agregarle funciones; solo correcciones).
 - Sin nombres, hostnames ni datos de clientes en el material.
@@ -25,8 +29,9 @@ módulo. Prioridades: **claridad y código corto** sobre funcionalidad.
 | `PowerShellExternalModules/` | **Guía para clientes**: módulos externos de PowerShell en vRO (ZIP, Environment, PowerShell host) |
 | `PowerShellExternalModules/00-diagnostico/handler.ps1` | Acción de diagnóstico: versión de PowerShell, SO, `PSModulePath`, módulos disponibles |
 | `PowerShellExternalModules/01-zip/handler.ps1` | Ejemplo mínimo: ImportExcel cargado desde `Modules/` del ZIP; devuelve Base64 |
-| `PowerShellExternalModules/02-environment/handler.ps1` | Misma lógica con el módulo instalado por un Environment (solo cambia la carga) |
-| `PowerShellExternalModules/build-zip.sh` | `./build-zip.sh <Modulo> <Version> <carpeta>`: ZIP con `handler.ps1` y `Modules/` en la raíz; descarga de PowerShell Gallery o usa `Modules/` local |
+| `PowerShellExternalModules/02-environment/handler.ps1` | Anexo: misma lógica con el módulo instalado por un Environment (solo cambia la carga) |
+| `PowerShellExternalModules/build-zip.sh` | `./build-zip.sh [--offline] <Modulo> <Version> <carpeta>` (Linux): ZIP con `handler.ps1` y `Modules/` en la raíz + `.zip.sha256` + `.manifest.txt` en `dist/`. Usa `Modules/` local (exige la versión pedida) o descarga de PowerShell Gallery |
+| `PowerShellExternalModules/build-zip.ps1` | Equivalente para Windows (PowerShell 7): `-Module -Version -HandlerDir [-Offline]`; descarga con `Save-Module` |
 | `ExcelEmailReport/` | Ejemplo avanzado: generar Excel con PowerShell y enviarlo por correo (ver abajo) |
 
 ### Convenciones
@@ -48,13 +53,28 @@ módulo. Prioridades: **claridad y código corto** sobre funcionalidad.
 
 - Handlers de 4 pasos comentados: cargar módulo → leer inputs → usar el módulo → devolver resultado.
   `01-zip` y `02-environment` difieren solo en la línea que agrega `Modules/` a `PSModulePath`.
-- `README.md` para el cliente: cuándo usar ZIP / Environment / PowerShell host, laboratorios
-  0, A, B y C con resultado esperado, llamada desde un workflow (`new ByteBuffer(base64)`),
-  cómo adaptar a otro módulo, lista de evaluación, errores comunes y ejercicio final.
-- Estado: ⚠️ los handlers **no se han ejecutado** (no hubo `pwsh` en el entorno de desarrollo).
-  `build-zip.sh` se probó con la copia local de `Modules/` y sus casos de error; la descarga
-  desde PowerShell Gallery no se pudo probar (host bloqueado por el proxy del entorno).
-  Todo lo marcado **VALIDAR EN LAB** está pendiente de confirmar en un vRO real.
+  Entry handler documentado por defecto: `handler.handler` (coincide con `function Handler`,
+  PowerShell no distingue mayúsculas).
+- `README.md` para el cliente, organizado para air-gapped: opción ZIP principal; "Antes de la
+  sesión"; "Flujo air-gapped" (preparar con `Save-Module` + build `--offline` + prueba en
+  contenedor Linux sin red → transferencia con hash/manifiesto/licencias → verificar hash e
+  importar → actualización y rollback); Labs 1 (diagnóstico, entregable como archivo), 2 (ZIP)
+  y 3 (workflow, con o sin SMTP); PowerShell host con copia manual del módulo; Environment en
+  anexo (solo con repositorio interno). Fuentes oficiales enlazadas (8.18, 8.13, blog Linux,
+  reporte de la comunidad 8.11.2).
+- `build-zip.sh`: corregido el `grep` de dependencias que, con `set -euo pipefail`, terminaba
+  el script sin ZIP si el módulo no declaraba dependencias; `--offline`; exige la versión pedida
+  en la copia local y excluye otras versiones; genera `.zip.sha256` y `.manifest.txt`.
+
+### Pendientes
+
+- ⚠️ Los handlers y `build-zip.ps1` **no se han ejecutado** (no hubo `pwsh` en el entorno de
+  desarrollo; `build-zip.ps1` ni siquiera tiene validación de sintaxis).
+- `build-zip.sh` está probado con `curl` simulado y `.nupkg` locales y con copias locales; la
+  descarga real desde PowerShell Gallery no se probó (host bloqueado por el proxy del entorno).
+- Confirmar en un vRO real lo marcado **VALIDAR EN LAB**: opción para importar ZIP, entry handler
+  inline, botón para ejecutar la acción, memoria/timeout por defecto, workflows y edición de
+  PowerShell del plug-in PowerShell host, y el anexo de Environments con repositorio interno.
 
 ---
 
