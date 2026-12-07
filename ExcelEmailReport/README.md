@@ -1,5 +1,8 @@
 # Reporte Excel por correo – VMware Aria Orchestrator
 
+> **Ejemplo avanzado.** Para aprender el patrón básico (módulo externo de PowerShell en una
+> acción de vRO) empiece por la guía [`../PowerShellExternalModules/README.md`](../PowerShellExternalModules/README.md).
+
 Elementos de vRO para generar archivos de Excel (`.xlsx`) con el módulo externo de
 PowerShell **ImportExcel** y enviarlos como adjunto por correo con el plug-in Mail.
 

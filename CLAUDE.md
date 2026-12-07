@@ -3,6 +3,18 @@
 Guía del repositorio **Orchestrator**: código fuente de workflows, acciones y paquetes de
 VMware Aria Orchestrator (vRO) 8.x del equipo TAM.
 
+## Objetivo actual: material de enseñanza
+
+Enseñar a clientes a usar **módulos externos de PowerShell** en acciones de vRO.
+ImportExcel es solo el ejemplo: el cliente debe poder repetir el procedimiento con cualquier
+módulo. Prioridades: **claridad y código corto** sobre funcionalidad.
+
+- Material principal: `PowerShellExternalModules/` (guía + laboratorios).
+- Ejemplo avanzado: `ExcelEmailReport/` (no agregarle funciones; solo correcciones).
+- Sin nombres, hostnames ni datos de clientes en el material.
+- No inventar pantallas ni opciones de vRO: marcar con **VALIDAR EN LAB** lo no confirmado.
+- No subir ZIPs generados (`dist/`, `Modules/` descargados).
+
 ## Estructura del repositorio
 
 | Ruta | Contenido |
@@ -10,7 +22,12 @@ VMware Aria Orchestrator (vRO) 8.x del equipo TAM.
 | Archivos sin extensión en la raíz (`emailBody`, `parseCsvToArray`, `CreateDNSRecord`, …) | Scripts de acciones o scriptable tasks (JavaScript o PowerShell) copiados desde vRO |
 | `Packages/*.package` | Paquetes exportados desde vRO (ZIP firmados con el certificado de la instancia) |
 | `vROExcel.zip` | Prueba de concepto original: `handler.ps1` + `Modules/ImportExcel/7.8.10` |
-| `ExcelEmailReport/` | Solución completa para generar Excel con PowerShell y enviarlo por correo (ver abajo) |
+| `PowerShellExternalModules/` | **Guía para clientes**: módulos externos de PowerShell en vRO (ZIP, Environment, PowerShell host) |
+| `PowerShellExternalModules/00-diagnostico/handler.ps1` | Acción de diagnóstico: versión de PowerShell, SO, `PSModulePath`, módulos disponibles |
+| `PowerShellExternalModules/01-zip/handler.ps1` | Ejemplo mínimo: ImportExcel cargado desde `Modules/` del ZIP; devuelve Base64 |
+| `PowerShellExternalModules/02-environment/handler.ps1` | Misma lógica con el módulo instalado por un Environment (solo cambia la carga) |
+| `PowerShellExternalModules/build-zip.sh` | `./build-zip.sh <Modulo> <Version> <carpeta>`: ZIP con `handler.ps1` y `Modules/` en la raíz; descarga de PowerShell Gallery o usa `Modules/` local |
+| `ExcelEmailReport/` | Ejemplo avanzado: generar Excel con PowerShell y enviarlo por correo (ver abajo) |
 
 ### Convenciones
 
@@ -27,7 +44,21 @@ VMware Aria Orchestrator (vRO) 8.x del equipo TAM.
 
 ---
 
-## Trabajo realizado: Reporte Excel por correo (`ExcelEmailReport/`)
+## Trabajo realizado: guía de módulos externos (`PowerShellExternalModules/`)
+
+- Handlers de 4 pasos comentados: cargar módulo → leer inputs → usar el módulo → devolver resultado.
+  `01-zip` y `02-environment` difieren solo en la línea que agrega `Modules/` a `PSModulePath`.
+- `README.md` para el cliente: cuándo usar ZIP / Environment / PowerShell host, laboratorios
+  0, A, B y C con resultado esperado, llamada desde un workflow (`new ByteBuffer(base64)`),
+  cómo adaptar a otro módulo, lista de evaluación, errores comunes y ejercicio final.
+- Estado: ⚠️ los handlers **no se han ejecutado** (no hubo `pwsh` en el entorno de desarrollo).
+  `build-zip.sh` se probó con la copia local de `Modules/` y sus casos de error; la descarga
+  desde PowerShell Gallery no se pudo probar (host bloqueado por el proxy del entorno).
+  Todo lo marcado **VALIDAR EN LAB** está pendiente de confirmar en un vRO real.
+
+---
+
+## Trabajo realizado: Reporte Excel por correo (`ExcelEmailReport/`) – ejemplo avanzado
 
 ### Objetivo
 
