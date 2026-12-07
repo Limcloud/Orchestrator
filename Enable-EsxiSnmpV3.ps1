@@ -36,8 +36,16 @@
 .PARAMETER AuditOnly
     Solo lee y reporta el estado actual. No cambia nada.
 
+.PARAMETER ExportHashes
+    Agrega al CSV las columnas AuthHash y PrivHash del usuario -SnmpUser en cada host.
+    Son datos confidenciales: permiten acceder por SNMP a ese host. Proteja el archivo.
+    Con -AuditOnly exporta los hashes ya configurados, sin cambiar nada ni pedir passwords SNMP.
+
 .EXAMPLE
     .\Enable-EsxiSnmpV3.ps1 -HostListFile .\hosts.txt -VCenter vcsa.lab.local -AuditOnly
+
+.EXAMPLE
+    .\Enable-EsxiSnmpV3.ps1 -HostListFile .\hosts.txt -VCenter vcsa.lab.local -SnmpUser monitor -AuditOnly -ExportHashes
 
 .EXAMPLE
     .\Enable-EsxiSnmpV3.ps1 -HostListFile .\hosts.txt -VCenter vcsa.lab.local -SnmpUser monitor -AllowedIP 10.0.0.50,10.0.1.0/24
@@ -68,6 +76,7 @@ param(
     [switch]$ReplaceUsers,
     [switch]$RemoveCommunities,
     [switch]$AuditOnly,
+    [switch]$ExportHashes,
 
     [pscredential]$Credential,
     [securestring]$AuthPassword,
@@ -116,6 +125,8 @@ $hostNames = @(Get-Content -LiteralPath $HostListFile |
     Select-Object -Unique)
 if ($hostNames.Count -eq 0) { throw "No hay hosts en $HostListFile" }
 
+if ($ExportHashes -and -not $SnmpUser) { throw '-ExportHashes requiere -SnmpUser.' }
+
 if (-not $AuditOnly) {
     if (-not $SnmpUser) { throw 'Indique -SnmpUser (o use -AuditOnly para solo revisar).' }
     if ($NoAuthUser -and $NoAuthUser -eq $SnmpUser) { throw '-NoAuthUser debe ser distinto de -SnmpUser.' }
@@ -153,6 +164,9 @@ try {
             Host = $name; Version = ''; Estado = ''; Paso = 'Conexion'; SnmpHabilitado = ''
             Usuarios = ''; Auth = ''; Priv = ''; EngineId = ''; TieneComunidadesV1V2c = ''
             ReglaFirewall = ''; Prueba = ''; Detalle = ''
+        }
+        if ($ExportHashes) {
+            $row | Add-Member -NotePropertyMembers @{ AuthHash = ''; PrivHash = '' }
         }
         $server = $vcServer
 
@@ -287,6 +301,22 @@ try {
             $row.Priv           = "$($config.privacy)"
             $row.EngineId       = "$($config.engineid)"
             $row.TieneComunidadesV1V2c = @($config.communities | Where-Object { $_ }).Count -gt 0
+            if ($ExportHashes) {
+                # Formato de cada usuario: nombre/authhash/privhash/modelo
+                $entry = @($config.users) | Where-Object { $_ } |
+                    ForEach-Object { "$_" -split ',' } |
+                    ForEach-Object { $_.Trim() } |
+                    Where-Object { ($_ -split '/')[0] -ceq $SnmpUser } |
+                    Select-Object -First 1
+                if ($entry) {
+                    $parts = $entry -split '/'
+                    $row.AuthHash = $parts[1]
+                    $row.PrivHash = $parts[2]
+                }
+                elseif (-not $row.Detalle) {
+                    $row.Detalle = "No se encontro el usuario $SnmpUser en el host."
+                }
+            }
             if ($row.Estado -in 'OK', 'AUDITADO') { $row.Paso = 'Completado' }
         }
         catch {
@@ -313,5 +343,8 @@ finally {
         $results | Group-Object Estado | Select-Object @{ n = 'Estado'; e = { $_.Name } }, Count |
             Format-Table -AutoSize | Out-Host
         Write-Host "Reporte: $ReportPath"
+        if ($ExportHashes) {
+            Write-Host 'El reporte contiene hashes SNMPv3: es confidencial.' -ForegroundColor Yellow
+        }
     }
 }
