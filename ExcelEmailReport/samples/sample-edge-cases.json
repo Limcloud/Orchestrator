@@ -1,0 +1,9 @@
+{
+  "Inventario de servidores de produccion A": [ { "Id": "00123", "Formula": "=1+1", "Cantidad": 4 } ],
+  "Inventario de servidores de produccion B": [ { "Id": "00456", "Formula": "=SUM(A1:A2)", "Cantidad": 5 } ],
+  "A B": [ { "Hoja": "A B", "Valor": 1 } ],
+  "A_B": [ { "Hoja": "A_B", "Valor": 2 } ],
+  "VMs": [ { "Hoja": "VMs", "Valor": 3 } ],
+  "vms": [ { "Hoja": "vms", "Valor": 4 } ],
+  "Vacia": []
+}

@@ -1,0 +1,50 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!--
+  Configuration Element : TAM/Excel/ExcelReportMailConfig
+  Uso                   : Configuración SMTP para el envío de reportes de Excel.
+  Nota                  : Ajustar los valores en el cliente de vRO después de crearlo/importarlo.
+                          El atributo "password" (SecureString) se debe establecer manualmente.
+-->
+<config-element id="fa498053-f288-431f-8875-8c1dca8f17a7" version="1.0.0" allowed-operations="vfe">
+  <display-name><![CDATA[ExcelReportMailConfig]]></display-name>
+  <description><![CDATA[Configuración SMTP usada por el workflow "Generar Reporte Excel y Enviar por Correo".]]></description>
+  <atts>
+    <att name="smtpHost" type="string" read-only="false">
+      <value encoded="n"><![CDATA[smtp.midominio.com]]></value>
+      <description><![CDATA[Servidor SMTP]]></description>
+    </att>
+    <att name="smtpPort" type="number" read-only="false">
+      <value encoded="n"><![CDATA[587.0]]></value>
+      <description><![CDATA[Puerto SMTP (25, 465, 587)]]></description>
+    </att>
+    <att name="username" type="string" read-only="false">
+      <description><![CDATA[Usuario SMTP (vacío si no requiere autenticación)]]></description>
+    </att>
+    <att name="password" type="SecureString" read-only="false">
+      <description><![CDATA[Contraseña SMTP]]></description>
+    </att>
+    <att name="fromName" type="string" read-only="false">
+      <value encoded="n"><![CDATA[Aria Orchestrator]]></value>
+      <description><![CDATA[Nombre del remitente]]></description>
+    </att>
+    <att name="fromAddress" type="string" read-only="false">
+      <value encoded="n"><![CDATA[vro@midominio.com]]></value>
+      <description><![CDATA[Correo del remitente]]></description>
+    </att>
+    <att name="useStartTls" type="boolean" read-only="false">
+      <value encoded="n"><![CDATA[true]]></value>
+      <description><![CDATA[Usar STARTTLS]]></description>
+    </att>
+    <att name="useSsl" type="boolean" read-only="false">
+      <value encoded="n"><![CDATA[false]]></value>
+      <description><![CDATA[Usar SSL directo (puerto 465)]]></description>
+    </att>
+    <att name="tlsProtocol" type="string" read-only="false">
+      <value encoded="n"><![CDATA[TLSv1.2]]></value>
+      <description><![CDATA[Protocolo TLS para EmailMessage]]></description>
+    </att>
+    <att name="defaultRecipients" type="string" read-only="false">
+      <description><![CDATA[Destinatarios por defecto, separados por coma]]></description>
+    </att>
+  </atts>
+</config-element>

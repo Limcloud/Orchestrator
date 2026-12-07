@@ -1,0 +1,5 @@
+[
+  { "Name": "VM01", "CPU": 4, "MemoryGB": 8,  "PowerState": "poweredOn",  "Owner": "Infraestructura" },
+  { "Name": "VM02", "CPU": 8, "MemoryGB": 16, "PowerState": "poweredOff", "Owner": "Base de Datos" },
+  { "Name": "VM03", "CPU": 2, "MemoryGB": 4,  "PowerState": "poweredOn",  "Owner": "Aplicaciones" }
+]
