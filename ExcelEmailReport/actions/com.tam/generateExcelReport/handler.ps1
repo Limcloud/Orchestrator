@@ -1,5 +1,5 @@
 <#
-    Acción vRO : com.tam.excel/generateExcelReport
+    Acción vRO : com.tam/generateExcelReport
     Runtime    : PowerShell 7.4 (Aria Orchestrator Polyglot)
     Tipo       : ZIP (handler.ps1 + Modules/ImportExcel)
     Entry      : handler.Handler

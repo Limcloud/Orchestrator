@@ -1,5 +1,5 @@
 /**
- * Acción vRO : com.tam.excel/buildExcelReportEmailBody
+ * Acción vRO : com.tam/buildExcelReportEmailBody
  * Runtime    : JavaScript (Rhino)
  *
  * Construye el cuerpo HTML del correo que acompaña al reporte de Excel.

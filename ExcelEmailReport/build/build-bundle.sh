@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Construye el ZIP de la acción PowerShell com.tam.excel/generateExcelReport
+# Construye el ZIP de la acción PowerShell com.tam/generateExcelReport
 #
 #   generateExcelReport.zip
 #   ├── handler.ps1
@@ -15,7 +15,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_DIR="$(cd "$PROJECT_DIR/.." && pwd)"
-ACTION_DIR="$PROJECT_DIR/actions/com.tam.excel/generateExcelReport"
+ACTION_DIR="$PROJECT_DIR/actions/com.tam/generateExcelReport"
 DIST_DIR="$PROJECT_DIR/dist"
 VERSION="${IMPORTEXCEL_VERSION:-7.8.10}"
 OUT="$DIST_DIR/generateExcelReport.zip"

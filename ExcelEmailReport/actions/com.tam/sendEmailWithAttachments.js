@@ -1,5 +1,5 @@
 /**
- * Acción vRO : com.tam.excel/sendEmailWithAttachments
+ * Acción vRO : com.tam/sendEmailWithAttachments
  * Runtime    : JavaScript (Rhino) - Plug-in Mail
  *
  * Envía un correo HTML con uno o más adjuntos (MimeAttachment), tomando la

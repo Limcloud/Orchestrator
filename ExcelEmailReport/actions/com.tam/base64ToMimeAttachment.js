@@ -1,5 +1,5 @@
 /**
- * Acción vRO : com.tam.excel/base64ToMimeAttachment
+ * Acción vRO : com.tam/base64ToMimeAttachment
  * Runtime    : JavaScript (Rhino)
  *
  * Convierte el contenido Base64 devuelto por la acción PowerShell

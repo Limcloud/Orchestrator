@@ -1,5 +1,5 @@
 /**
- * Acción vRO : com.tam.excel/getVmInventoryRows
+ * Acción vRO : com.tam/getVmInventoryRows
  * Runtime    : JavaScript (Rhino) - Plug-in vCenter
  *
  * Fuente de datos de ejemplo: obtiene el inventario de VMs de todos los

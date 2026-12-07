@@ -1,9 +1,9 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <workflow xmlns="http://vmware.com/vco/workflow" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://vmware.com/vco/workflow http://vmware.com/vco/workflow/Workflow-v4.xsd" root-name="item0" object-name="Workflow:name=generic" id="88048730-6046-4a49-bf06-bc7055625359" version="1.0.0" api-version="6.0.0" allowed-operations="vfe" restartMode="1" resumeFromFailedMode="0">
   <display-name><![CDATA[Generar Reporte Excel y Enviar por Correo]]></display-name>
-  <description><![CDATA[Genera un archivo Excel (.xlsx) con el módulo de PowerShell ImportExcel (acción com.tam.excel/generateExcelReport) y lo envía como adjunto por correo.
+  <description><![CDATA[Genera un archivo Excel (.xlsx) con el módulo de PowerShell ImportExcel (acción com.tam/generateExcelReport) y lo envía como adjunto por correo.
 
-Si no se envía dataJson, se usa como fuente de datos el inventario de VMs de los vCenter registrados (acción com.tam.excel/getVmInventoryRows).
+Si no se envía dataJson, se usa como fuente de datos el inventario de VMs de los vCenter registrados (acción com.tam/getVmInventoryRows).
 
 dataJson acepta:
  - Un arreglo de objetos  -> una hoja:   [{"Name":"VM01","CPU":4}]
@@ -73,7 +73,7 @@ dataJson acepta:
     System.log("Usando datos recibidos en dataJson.");
 } else {
     System.log("dataJson vacío: se usará el inventario de VMs.");
-    reportData = System.getModule("com.tam.excel").getVmInventoryRows(vCenterFilter);
+    reportData = System.getModule("com.tam").getVmInventoryRows(vCenterFilter);
 }]]></script>
     <in-binding>
       <bind name="dataJson" type="string" export-name="dataJson"/>
@@ -94,7 +94,7 @@ var name = (fileName && String(fileName).length > 0)
     : title.replace(/[^A-Za-z0-9_\-]+/g, "_") + "_" + new Date().toISOString().slice(0, 10) + ".xlsx";
 
 // Orden de inputs de la acción: dataJson, fileName, worksheetName, title, tableStyle
-excelResult = System.getModule("com.tam.excel").generateExcelReport(reportData, name, worksheetName, title, tableStyle);
+excelResult = System.getModule("com.tam").generateExcelReport(reportData, name, worksheetName, title, tableStyle);
 
 if (!excelResult || !excelResult.get("base64")) {
     throw "La acción generateExcelReport no devolvió contenido.";
@@ -116,7 +116,7 @@ System.log("Excel generado: " + excelResult.get("fileName") + " (" + excelResult
   <!-- 3. Base64 -> MimeAttachment -->
   <workflow-item name="item2" out-name="item3" type="task">
     <display-name><![CDATA[Crear adjunto]]></display-name>
-    <script encoded="false"><![CDATA[excelAttachment = System.getModule("com.tam.excel").base64ToMimeAttachment(
+    <script encoded="false"><![CDATA[excelAttachment = System.getModule("com.tam").base64ToMimeAttachment(
     excelResult.get("base64"),
     excelResult.get("fileName"),
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -135,7 +135,7 @@ excelFileName = excelAttachment.name;]]></script>
   <!-- 4. Cuerpo HTML -->
   <workflow-item name="item3" out-name="item4" type="task">
     <display-name><![CDATA[Construir cuerpo del correo]]></display-name>
-    <script encoded="false"><![CDATA[emailBody = System.getModule("com.tam.excel").buildExcelReportEmailBody(reportTitle, description, excelResult);]]></script>
+    <script encoded="false"><![CDATA[emailBody = System.getModule("com.tam").buildExcelReportEmailBody(reportTitle, description, excelResult);]]></script>
     <in-binding>
       <bind name="reportTitle" type="string" export-name="reportTitle"/>
       <bind name="description" type="string" export-name="description"/>
@@ -154,7 +154,7 @@ excelFileName = excelAttachment.name;]]></script>
     ? String(subject)
     : (reportTitle ? String(reportTitle) : "Reporte") + " - " + new Date().toLocaleDateString();
 
-System.getModule("com.tam.excel").sendEmailWithAttachments(
+System.getModule("com.tam").sendEmailWithAttachments(
     mailConfig,
     toAddress,
     ccAddress,

@@ -17,11 +17,11 @@ PowerShell **ImportExcel** y enviarlos como adjunto por correo con el plug-in Ma
 
 | Ruta | Elemento vRO | Tipo |
 |------|--------------|------|
-| `actions/com.tam.excel/generateExcelReport/handler.ps1` | Acción `com.tam.excel/generateExcelReport` | PowerShell 7.4 (ZIP con módulo) |
-| `actions/com.tam.excel/base64ToMimeAttachment.js` | Acción `com.tam.excel/base64ToMimeAttachment` | JavaScript |
-| `actions/com.tam.excel/buildExcelReportEmailBody.js` | Acción `com.tam.excel/buildExcelReportEmailBody` | JavaScript |
-| `actions/com.tam.excel/sendEmailWithAttachments.js` | Acción `com.tam.excel/sendEmailWithAttachments` | JavaScript |
-| `actions/com.tam.excel/getVmInventoryRows.js` | Acción `com.tam.excel/getVmInventoryRows` (datos de ejemplo) | JavaScript |
+| `actions/com.tam/generateExcelReport/handler.ps1` | Acción `com.tam/generateExcelReport` | PowerShell 7.4 (ZIP con módulo) |
+| `actions/com.tam/base64ToMimeAttachment.js` | Acción `com.tam/base64ToMimeAttachment` | JavaScript |
+| `actions/com.tam/buildExcelReportEmailBody.js` | Acción `com.tam/buildExcelReportEmailBody` | JavaScript |
+| `actions/com.tam/sendEmailWithAttachments.js` | Acción `com.tam/sendEmailWithAttachments` | JavaScript |
+| `actions/com.tam/getVmInventoryRows.js` | Acción `com.tam/getVmInventoryRows` (datos de ejemplo) | JavaScript |
 | `configurations/ExcelReportMailConfig.xml` | Configuration Element `TAM/Excel/ExcelReportMailConfig` | Configuración SMTP |
 | `workflows/GenerarReporteExcelYEnviarCorreo.xml` | Workflow `Generar Reporte Excel y Enviar por Correo` | Workflow |
 | `build/build-bundle.sh` | Genera `dist/generateExcelReport.zip` para la acción PowerShell | Script |
@@ -37,7 +37,7 @@ El script toma `Modules/ImportExcel/7.8.10` del `vROExcel.zip` que ya está en l
 repositorio; si no existe, descarga ImportExcel desde PowerShell Gallery
 (`IMPORTEXCEL_VERSION=7.8.10` por defecto). Resultado: `ExcelEmailReport/dist/generateExcelReport.zip`.
 
-## 2. Crear las acciones (módulo `com.tam.excel`)
+## 2. Crear las acciones (módulo `com.tam`)
 
 ### generateExcelReport (PowerShell)
 
@@ -123,17 +123,17 @@ Crear `TAM/Excel/ExcelReportMailConfig` con los atributos de
    adjunto → Construir cuerpo → Enviar correo) con sus bindings.
 
 > Los archivos `.package` exportados desde vRO van firmados con el certificado de la instancia,
-> por eso aquí se versiona el código fuente. Una vez creados los elementos, exporte el paquete
-> `com.tam.excel.package` desde vRO y guárdelo en `Packages/`.
+> por eso aquí se versiona el código fuente. Una vez creados los elementos, agréguelos
+> al paquete `com.tam` en vRO, expórtelo y actualice `Packages/com.tam.package`.
 
 ## Uso desde otros workflows
 
 ```javascript
 var data = JSON.stringify(misFilas);   // [{...}, {...}]  o  {"Hoja1":[...], "Hoja2":[...]}
-var excel = System.getModule("com.tam.excel").generateExcelReport(data, "MiReporte.xlsx", "Datos", "Mi reporte", "Medium2");
-var adjunto = System.getModule("com.tam.excel").base64ToMimeAttachment(excel.get("base64"), excel.get("fileName"), null);
-var cuerpo = System.getModule("com.tam.excel").buildExcelReportEmailBody("Mi reporte", "Detalle...", excel);
-System.getModule("com.tam.excel").sendEmailWithAttachments(mailConfig, "equipo@midominio.com", null, null, "Mi reporte", cuerpo, [adjunto]);
+var excel = System.getModule("com.tam").generateExcelReport(data, "MiReporte.xlsx", "Datos", "Mi reporte", "Medium2");
+var adjunto = System.getModule("com.tam").base64ToMimeAttachment(excel.get("base64"), excel.get("fileName"), null);
+var cuerpo = System.getModule("com.tam").buildExcelReportEmailBody("Mi reporte", "Detalle...", excel);
+System.getModule("com.tam").sendEmailWithAttachments(mailConfig, "equipo@midominio.com", null, null, "Mi reporte", cuerpo, [adjunto]);
 ```
 
 ## Prueba rápida
