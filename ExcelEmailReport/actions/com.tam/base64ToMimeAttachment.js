@@ -13,9 +13,8 @@
  *
  * Return type: MimeAttachment
  *
- * Nota: usa java.util.Base64 a través de "Packages" (igual que parseCsvToArray).
- * Requiere la propiedad del sistema com.vmware.scripting.javascript.allow-native-object = true
- * (Control Center > System Properties) si su instancia aún no la tiene habilitada.
+ * Nota: usa el tipo nativo de vRO ByteBuffer, que recibe directamente el contenido
+ * en Base64 y lo guarda como binario en MimeAttachment.buffer.
  */
 
 var XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -30,25 +29,26 @@ if (!fileName || String(fileName).trim().length === 0) {
 // Eliminar saltos de línea/espacios que algunos sistemas insertan en Base64
 var cleanBase64 = String(base64Content).replace(/\s+/g, "");
 
-var bytes;
-try {
-    var Base64 = Packages.java.util.Base64;
-    bytes = Base64.getDecoder().decode(cleanBase64);
-} catch (e) {
-    throw "base64ToMimeAttachment: no se pudo decodificar el Base64 con java.util.Base64. " +
-          "Verifique que el acceso a objetos Java esté habilitado " +
-          "(com.vmware.scripting.javascript.allow-native-object). Detalle: " + e;
-}
-
-if (!bytes || bytes.length === 0) {
-    throw "base64ToMimeAttachment: el contenido decodificado está vacío.";
-}
-
 var attachment = new MimeAttachment();
 attachment.name = String(fileName).trim();
 attachment.mimeType = (mimeType && String(mimeType).length > 0) ? String(mimeType) : XLSX_MIME;
-attachment.buffer = bytes; // contenido binario (byte[])
 
-System.log("Adjunto creado: " + attachment.name + " (" + bytes.length + " bytes, " + attachment.mimeType + ")");
+try {
+    // ByteBuffer decodifica el Base64 y conserva el contenido binario del archivo
+    attachment.buffer = new ByteBuffer(cleanBase64);
+} catch (e) {
+    throw "base64ToMimeAttachment: no se pudo convertir el contenido Base64 a ByteBuffer " +
+          "para el adjunto '" + attachment.name + "'. Detalle: " + e;
+}
+
+if (!attachment.buffer) {
+    throw "base64ToMimeAttachment: el adjunto '" + attachment.name + "' quedó sin contenido.";
+}
+
+// Tamaño decodificado calculado a partir del Base64 (no depende de propiedades de ByteBuffer)
+var padding = (cleanBase64.match(/=+$/) || [""])[0].length;
+var decodedBytes = Math.floor(cleanBase64.length * 3 / 4) - padding;
+
+System.log("Adjunto creado: " + attachment.name + " (" + decodedBytes + " bytes, " + attachment.mimeType + ")");
 
 return attachment;

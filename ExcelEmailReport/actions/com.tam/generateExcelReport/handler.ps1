@@ -30,19 +30,43 @@ function Get-InputValue($inputs, [string]$name, $default = $null) {
     return $value
 }
 
-function ConvertTo-SafeSheetName([string]$name, [int]$index) {
-    # Excel: máx. 31 caracteres y sin : \ / ? * [ ]
-    $clean = ($name -replace '[:\\/\?\*\[\]]', '_').Trim()
-    if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "Hoja$index" }
-    if ($clean.Length -gt 31) { $clean = $clean.Substring(0, 31) }
-    return $clean
+function New-NameSet {
+    # Conjunto de nombres sin distinguir mayúsculas (Excel compara hojas y tablas así)
+    return New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 }
 
-function ConvertTo-SafeTableName([string]$name) {
+function Get-UniqueName([string]$base, [int]$maxLength, $usedNames) {
+    # Devuelve $base o $base_2, $base_3... sin repetir y sin superar $maxLength
+    if ($base.Length -gt $maxLength) { $base = $base.Substring(0, $maxLength) }
+    $candidate = $base
+    $n = 1
+    while ($usedNames.Contains($candidate)) {
+        $n++
+        $suffix = "_$n"
+        $prefix = $base
+        if ($prefix.Length + $suffix.Length -gt $maxLength) {
+            $prefix = $prefix.Substring(0, $maxLength - $suffix.Length)
+        }
+        $candidate = "$prefix$suffix"
+    }
+    [void]$usedNames.Add($candidate)
+    return $candidate
+}
+
+function ConvertTo-SafeSheetName([string]$name, [int]$index, $usedNames) {
+    # Excel: máx. 31 caracteres, sin : \ / ? * [ ] y únicos sin distinguir mayúsculas
+    $clean = ($name -replace '[:\\/\?\*\[\]]', '_').Trim().Trim("'")
+    if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "Hoja$index" }
+    if ($clean.Length -gt 31) { $clean = $clean.Substring(0, 31).Trim() }
+    return Get-UniqueName $clean 31 $usedNames
+}
+
+function ConvertTo-SafeTableName([string]$name, $usedNames) {
     # Nombre de tabla: sin espacios ni caracteres especiales, no puede iniciar con número
+    # y debe ser único en el libro ("A B" y "A_B" generan el mismo nombre limpio)
     $clean = $name -replace '[^A-Za-z0-9_]', '_'
     if ($clean -notmatch '^[A-Za-z_]') { $clean = "T_$clean" }
-    return $clean
+    return Get-UniqueName $clean 250 $usedNames
 }
 
 function ConvertTo-Rows($rows) {
@@ -52,6 +76,7 @@ function ConvertTo-Rows($rows) {
         if ($null -eq $row) { continue }
         if ($row -is [System.Collections.IDictionary]) {
             $obj = [ordered]@{}
+            $usedColumns = New-NameSet
             foreach ($key in $row.Keys) {
                 $value = $row[$key]
                 # Objetos/arreglos anidados se escriben como JSON en la celda
@@ -59,7 +84,9 @@ function ConvertTo-Rows($rows) {
                     ($value -is [System.Collections.IEnumerable] -and $value -isnot [string])) {
                     $value = ConvertTo-Json -InputObject $value -Depth 10 -Compress
                 }
-                $obj[[string]$key] = $value
+                # Claves que solo difieren en mayúsculas ("Name"/"name") no se sobrescriben
+                $columnName = Get-UniqueName ([string]$key) 255 $usedColumns
+                $obj[$columnName] = $value
             }
             $result.Add([PSCustomObject]$obj)
         }
@@ -71,6 +98,37 @@ function ConvertTo-Rows($rows) {
         }
     }
     return , $result.ToArray()
+}
+
+function Restore-LiteralText($worksheet, $rows, [int]$headerRow) {
+    # Export-Excel convierte cualquier texto que empieza con '=' en fórmula
+    # (Public/Export-Excel.ps1: elseif ($v[0] -eq '=') { ...Formula = ... }).
+    # Aquí se reescriben esas celdas como texto literal antes de guardar el paquete.
+    if ($null -eq $worksheet.Dimension) { return 0 }
+
+    $columns = @{}
+    for ($col = 1; $col -le $worksheet.Dimension.End.Column; $col++) {
+        $header = [string]$worksheet.Cells[$headerRow, $col].Value
+        if ($header -and -not $columns.ContainsKey($header)) { $columns[$header] = $col }
+    }
+
+    $fixed = 0
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        foreach ($property in $rows[$i].PSObject.Properties) {
+            $value = $property.Value
+            if ($value -isnot [string] -or -not $value.StartsWith('=')) { continue }
+            if (-not $columns.ContainsKey($property.Name)) { continue }
+
+            $cell = $worksheet.Cells[$headerRow + 1 + $i, $columns[$property.Name]]
+            $cell.Formula = ''
+            $cell.Value = $value
+            if (-not [string]::IsNullOrEmpty($cell.Formula)) {
+                throw "No se pudo escribir como texto el valor '$value' (fila $($i + 1), columna '$($property.Name)')."
+            }
+            $fixed++
+        }
+    }
+    return $fixed
 }
 
 function Set-ManualColumnWidth($worksheet) {
@@ -128,15 +186,16 @@ function Handler($context, $inputs) {
             throw "El input 'dataJson' no es un JSON válido: $($_.Exception.Message)"
         }
 
-        # Mapa ordenado NombreHoja -> filas
-        $sheetsData = [ordered]@{}
+        # Lista ordenada de hojas (Name/Rows). No se usa [ordered]@{} porque no distingue
+        # mayúsculas: las claves "VMs" y "vms" se sobrescribirían y se perderían datos.
+        $sheetsData = New-Object System.Collections.Generic.List[object]
         if ($parsed -is [System.Collections.IDictionary]) {
             foreach ($key in $parsed.Keys) {
-                $sheetsData[[string]$key] = $parsed[$key]
+                $sheetsData.Add([PSCustomObject]@{ Name = [string]$key; Rows = $parsed[$key] })
             }
         }
         else {
-            $sheetsData[$defaultSheet] = $parsed
+            $sheetsData.Add([PSCustomObject]@{ Name = $defaultSheet; Rows = $parsed })
         }
 
         if ($sheetsData.Count -eq 0) {
@@ -146,23 +205,30 @@ function Handler($context, $inputs) {
         # --- Generar Excel en un archivo temporal ---
         $path = Join-Path ([System.IO.Path]::GetTempPath()) ("vro_excel_" + [guid]::NewGuid().ToString('N') + ".xlsx")
         $sheetNames = New-Object System.Collections.Generic.List[string]
+        $usedSheetNames = New-NameSet
+        $usedTableNames = New-NameSet
         $totalRows = 0
         $index = 0
 
-        foreach ($sheet in $sheetsData.Keys) {
+        foreach ($sheet in $sheetsData) {
             $index++
-            $sheetName = ConvertTo-SafeSheetName $sheet $index
-            $rows = ConvertTo-Rows $sheetsData[$sheet]
+            $sheetName = ConvertTo-SafeSheetName $sheet.Name $index $usedSheetNames
+            $rows = ConvertTo-Rows $sheet.Rows
+            $dataRowCount = $rows.Count
 
-            if ($rows.Count -eq 0) {
+            if ($dataRowCount -eq 0) {
+                # La hoja muestra "Sin datos" pero no suma filas a rowCount
                 $rows = @([PSCustomObject]@{ Mensaje = 'Sin datos' })
             }
 
             $exportParams = @{
                 Path          = $path
                 WorksheetName = $sheetName
-                TableName     = ConvertTo-SafeTableName "Tabla_$sheetName"
-                TableStyle    = $tableStyle
+                TableName          = ConvertTo-SafeTableName "Tabla_$sheetName" $usedTableNames
+                TableStyle         = $tableStyle
+                # Los textos ("00123") no se convierten a número; los números del JSON
+                # llegan como tipos numéricos y Export-Excel los escribe como número.
+                NoNumberConversion = '*'
                 AutoSize      = $true
                 FreezeTopRow  = $true
                 BoldTopRow    = $true
@@ -179,10 +245,18 @@ function Handler($context, $inputs) {
                 $exportParams['FreezePane'] = @(3, 1)
             }
 
+            $headerRow = 1
+            if (-not [string]::IsNullOrWhiteSpace($title)) { $headerRow = 2 }
+
             $package = $rows | Export-Excel @exportParams
             try {
+                $worksheet = $package.Workbook.Worksheets[$sheetName]
+                $literalCount = Restore-LiteralText $worksheet $rows $headerRow
+                if ($literalCount -gt 0) {
+                    Write-Host "Hoja '$sheetName': $literalCount valores que empiezan con '=' se escribieron como texto."
+                }
                 if ($env:NoAutoSize) {
-                    Set-ManualColumnWidth $package.Workbook.Worksheets[$sheetName]
+                    Set-ManualColumnWidth $worksheet
                 }
             }
             finally {
@@ -190,7 +264,7 @@ function Handler($context, $inputs) {
             }
 
             $sheetNames.Add($sheetName)
-            $totalRows += $rows.Count
+            $totalRows += $dataRowCount
         }
 
         # --- Convertir a Base64 ---

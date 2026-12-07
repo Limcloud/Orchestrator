@@ -17,8 +17,10 @@ VMware Aria Orchestrator (vRO) 8.x del equipo TAM.
 - Comentarios, mensajes de log y errores en **español**.
 - Acciones PowerShell: `function Handler($context, $inputs)`, `$ErrorActionPreference = 'Stop'`,
   validación de inputs al inicio y `throw` con mensajes claros.
-- Acciones JavaScript: validar inputs, usar `System.log` / `System.warn`; se permite
-  `Packages.java.*` (la instancia tiene habilitado el acceso a objetos Java).
+- Acciones JavaScript: validar inputs, usar `System.log` / `System.warn`; compatibles con
+  Rhino (ES5: sin `let`, `const` ni arrow functions). Preferir tipos nativos de vRO
+  (`ByteBuffer`, `MimeAttachment`…) antes que `Packages.java.*`; `parseCsvToArray` es el único
+  script que hoy usa clases Java y requiere `allow-native-object`.
 - Correos HTML con el estilo de `emailBody` (header `#2c3e50`, tablas con filas alternadas).
 - Los `.package` van firmados: se versiona el **código fuente** y el paquete exportado se
   actualiza en `Packages/` después de crear los elementos en vRO.
@@ -46,15 +48,15 @@ Obtener datos (JSON) → generateExcelReport (PowerShell + ImportExcel) → Base
 
 | Elemento | Archivo | Descripción |
 |---|---|---|
-| Acción `generateExcelReport` | `ExcelEmailReport/actions/com.tam/generateExcelReport/handler.ps1` | PowerShell 7.4, tipo ZIP. Crea el `.xlsx` desde JSON (una o varias hojas), como tabla con filtros, encabezado fijo y ancho de columnas calculado. Devuelve `Properties` con `fileName`, `base64`, `sizeBytes`, `sheets`, `rowCount` |
-| Acción `base64ToMimeAttachment` | `ExcelEmailReport/actions/com.tam/base64ToMimeAttachment.js` | Decodifica el Base64 con `java.util.Base64` y crea un `MimeAttachment` binario |
+| Acción `generateExcelReport` | `ExcelEmailReport/actions/com.tam/generateExcelReport/handler.ps1` | PowerShell 7.4, tipo ZIP. Crea el `.xlsx` desde JSON (una o varias hojas), como tabla con filtros, encabezado fijo y ancho de columnas calculado. Conserva textos (`"00123"`, `"=1+1"`) como texto, garantiza nombres de hoja y tabla únicos y no pierde claves que solo difieren en mayúsculas. Devuelve `Properties` con `fileName`, `base64`, `sizeBytes`, `sheets`, `rowCount` (las hojas vacías suman 0) |
+| Acción `base64ToMimeAttachment` | `ExcelEmailReport/actions/com.tam/base64ToMimeAttachment.js` | Crea un `MimeAttachment` binario con `buffer = new ByteBuffer(base64)` (tipo nativo de vRO) |
 | Acción `buildExcelReportEmailBody` | `ExcelEmailReport/actions/com.tam/buildExcelReportEmailBody.js` | Cuerpo HTML con el resumen del archivo |
 | Acción `sendEmailWithAttachments` | `ExcelEmailReport/actions/com.tam/sendEmailWithAttachments.js` | Envía el correo con adjuntos usando un Configuration Element SMTP |
-| Acción `getVmInventoryRows` | `ExcelEmailReport/actions/com.tam/getVmInventoryRows.js` | Fuente de datos de ejemplo: inventario de VMs de los vCenter |
+| Acción `getVmInventoryRows` | `ExcelEmailReport/actions/com.tam/getVmInventoryRows.js` | Fuente de datos de ejemplo: inventario de VMs de los vCenter. Falla si algún vCenter no responde, si no hay vCenter o si el filtro no coincide (no envía reportes incompletos) |
 | Configuration Element `ExcelReportMailConfig` | `ExcelEmailReport/configurations/ExcelReportMailConfig.xml` | SMTP: host, puerto, credenciales, TLS, remitente, destinatarios por defecto |
 | Workflow `Generar Reporte Excel y Enviar por Correo` | `ExcelEmailReport/workflows/GenerarReporteExcelYEnviarCorreo.xml` | Orquesta todo el flujo en 5 scriptable tasks |
 | Script de build | `ExcelEmailReport/build/build-bundle.sh` | Genera `ExcelEmailReport/dist/generateExcelReport.zip` (handler + ImportExcel) |
-| Datos de prueba | `ExcelEmailReport/samples/*.json` | Ejemplos de una hoja y de varias hojas |
+| Datos de prueba | `ExcelEmailReport/samples/*.json` | Ejemplos de una hoja, de varias hojas y de casos límite (`sample-edge-cases.json`) |
 
 El detalle de inputs, tipos y orden de parámetros de cada acción está en
 `ExcelEmailReport/README.md`.
@@ -64,7 +66,16 @@ El detalle de inputs, tipos y orden de parámetros de cada acción está en
 - **ImportExcel dentro del ZIP de la acción** (no instalado en el appliance): la acción es
   portable entre ambientes y no depende de acceso a PowerShell Gallery desde vRO.
 - **Base64 como intercambio** entre PowerShell y JavaScript: las acciones Polyglot solo
-  devuelven tipos serializables; JavaScript reconstruye el binario.
+  devuelven tipos serializables; JavaScript reconstruye el binario con `new ByteBuffer(base64)`,
+  sin clases Java, por lo que esta solución **no requiere** `allow-native-object`.
+- **Textos literales:** `NoNumberConversion = '*'` evita que `"00123"` se convierta en número.
+  Export-Excel convierte en fórmula todo texto que empieza con `=` (`Public/Export-Excel.ps1`,
+  rama `elseif ($v[0] -eq '=')`), así que la acción reescribe esas celdas como texto sobre el
+  paquete devuelto por `-PassThru` antes de cerrarlo.
+- **Nombres únicos sin distinguir mayúsculas** para hojas (≤ 31 caracteres, sufijos `_2`, `_3`…)
+  y tablas. Las hojas se guardan en una lista y no en `[ordered]@{}` (que no distingue
+  mayúsculas), para que `"VMs"` y `"vms"` no se sobrescriban.
+- **Sin reportes incompletos:** `getVmInventoryRows` falla si algún vCenter no responde.
 - **Sin AutoFit nativo**: el contenedor Linux de vRO no tiene `libgdiplus`, así que el ancho
   de columnas se calcula manualmente.
 - **`sendEmailWithAttachments` compatible** con el Configuration Element existente
@@ -72,10 +83,14 @@ El detalle de inputs, tipos y orden de parámetros de cada acción está en
 
 ### Estado y pendientes
 
-- ⚠️ La acción PowerShell **no se ha ejecutado todavía** en un vRO real; las acciones
-  JavaScript y los scripts del workflow solo tienen validación de sintaxis.
-- ⚠️ Validar en DEV que `MimeAttachment.buffer` acepta el `byte[]` y que el `.xlsx` llega
+- ⚠️ **Pendiente validar en un vRO real.** La acción PowerShell no se ha ejecutado nunca (no
+  hubo `pwsh` en el entorno de desarrollo): las correcciones de `rowCount`, `NoNumberConversion`,
+  textos con `=` y nombres únicos solo están revisadas en código. Las acciones JavaScript tienen
+  validación de sintaxis ES5 y pruebas con objetos simulados (mocks), no contra vRO.
+- ⚠️ Validar en DEV que `new ByteBuffer(base64)` en `MimeAttachment.buffer` produce un `.xlsx`
   íntegro (se abre sin errores en Excel).
+- ⚠️ Validar en DEV que reescribir las celdas con `=` (`Formula = ''` + `Value`) deja texto
+  literal en EPPlus 4.5 (la acción falla con un error claro si la fórmula no se elimina).
 - Los XML del workflow y del Configuration Element son la **referencia** para crearlos en el
   cliente de vRO; no son un paquete importable.
 
@@ -91,8 +106,8 @@ El detalle de inputs, tipos y orden de parámetros de cada acción está en
 - [ ] Aria Orchestrator 8.x con el runtime **PowerShell 7.4** (Polyglot) habilitado.
 - [ ] Plug-in **Mail** activo y salida desde vRO hacia el servidor SMTP (puerto 25/465/587 permitido en firewall).
 - [ ] Cuenta SMTP (o relay autorizado) y dirección remitente aprobadas para PROD.
-- [ ] Propiedad del sistema `com.vmware.scripting.javascript.allow-native-object = true`
-      (Control Center → System Properties). Ya es necesaria para `parseCsvToArray`; verificar en PROD.
+- [ ] Esta solución **no requiere** `com.vmware.scripting.javascript.allow-native-object`
+      (usa `ByteBuffer`, tipo nativo de vRO). Solo `parseCsvToArray` lo sigue necesitando.
 - [ ] Plug-in **vCenter** configurado (solo si se usa `getVmInventoryRows`).
 - [ ] Ventana de cambio aprobada y respaldo: exportar el paquete `com.tam` actual de PROD antes de modificarlo.
 
@@ -161,6 +176,12 @@ inputs y return type:
 | 3 | Workflow con `dataJson` vacío | Excel con el inventario de VMs |
 | 4 | `dataJson` inválido | El workflow falla con "dataJson no es un JSON válido" |
 | 5 | Reporte grande (≥ 5.000 filas) | Termina dentro del timeout; el correo no excede el límite de tamaño del SMTP |
+| 6 | `generateExcelReport` con `dataJson = []` | Hoja con "Sin datos" y `rowCount = 0` |
+| 7 | `generateExcelReport` con `[{"Id":"00123","Formula":"=1+1","Cantidad":4}]` | En Excel: `00123` como texto (con ceros), `=1+1` como texto literal (no muestra `2`), `4` como número |
+| 8 | `generateExcelReport` con `samples/sample-edge-cases.json` | 7 hojas, todas con sus datos: las dos de nombre largo quedan en 31 caracteres (la segunda con `_2`); `A B` y `A_B` con tablas distintas (`Tabla_A_B`, `Tabla_A_B_2`); `VMs` y `vms_2`; `Vacia` con "Sin datos"; `rowCount = 6` |
+| 9 | `getVmInventoryRows` con `vCenterFilter` que no coincide | Falla con "no coincide con ningún vCenter registrado" |
+| 10 | `getVmInventoryRows` con un vCenter caído (p. ej. credenciales inválidas en DEV) | Falla indicando qué vCenter y por qué; no se envía correo |
+| 11 | Workflow completo: abrir el `.xlsx` recibido por correo | El archivo abre sin aviso de reparación (valida `ByteBuffer`) |
 
 ### 8. Promoción a PROD
 
@@ -168,7 +189,7 @@ inputs y return type:
    y **exportarlo** (opción: sin valores de Configuration Element / sin SecureStrings).
 2. En PROD: importar el paquete, revisar el diff de elementos y aceptar solo los nuevos/actualizados.
 3. Cargar los valores de PROD en `ExcelReportMailConfig` (en especial `password`).
-4. Ejecutar las pruebas 2 y 3 del paso 7 contra un buzón interno.
+4. Ejecutar las pruebas 2, 3 y 11 del paso 7 contra un buzón interno.
 5. Actualizar `Packages/com.tam.package` en este repositorio con el paquete exportado y hacer commit.
 
 ### 9. Rollback
@@ -181,6 +202,12 @@ inputs y return type:
 - Logs: pestaña *Logs* de la ejecución del workflow (cada paso registra tamaño, hojas, filas y destinatarios).
 - Errores comunes:
   - `No se encontró el módulo ImportExcel` → el ZIP se subió sin la carpeta `Modules/`.
-  - `no se pudo decodificar el Base64 con java.util.Base64` → falta `allow-native-object`.
+  - `no se pudo convertir el contenido Base64 a ByteBuffer` → el Base64 llegó vacío o truncado
+    desde `generateExcelReport`; revisar el log de esa acción.
+  - `no se pudo consultar N de M vCenter` → revisar conectividad/credenciales del vCenter indicado
+    en el plug-in de vCenter.
+  - `no coincide con ningún vCenter registrado` → corregir `vCenterFilter`.
+  - `No se pudo escribir como texto el valor '=...'` → EPPlus no eliminó la fórmula; reportar
+    con el valor y la columna indicados.
   - Timeout de la acción PowerShell → subir timeout/memoria de `generateExcelReport`.
   - Error de autenticación SMTP → revisar `username`/`password`/`useStartTls` del Configuration Element.
