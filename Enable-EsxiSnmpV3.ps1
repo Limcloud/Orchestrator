@@ -7,7 +7,7 @@
       1. Protocolos de autenticacion y privacidad (SHA1 / AES128)
       2. Calculo de hashes EN CADA HOST (dependen del engine ID, no se pueden reutilizar)
       3. Creacion del usuario SNMPv3 (y opcionalmente uno sin autenticacion)
-      4. Regla de firewall, habilitacion del agente e inicio automatico
+      4. Habilitacion del agente, inicio automatico y regla de firewall
       5. Prueba del usuario y reporte CSV
 
 .PARAMETER HostListFile
@@ -152,7 +152,7 @@ try {
         $row = [pscustomobject]@{
             Host = $name; Version = ''; Estado = ''; Paso = 'Conexion'; SnmpHabilitado = ''
             Usuarios = ''; Auth = ''; Priv = ''; EngineId = ''; TieneComunidadesV1V2c = ''
-            Prueba = ''; Detalle = ''
+            ReglaFirewall = ''; Prueba = ''; Detalle = ''
         }
         $server = $vcServer
 
@@ -210,8 +210,8 @@ try {
                         $null = Invoke-WithRetry { $snmp.set.Invoke(@{ communities = 'reset' }) }
                     }
 
-                    # 4. Firewall: primero la restriccion de IPs, luego abrir la regla
-                    $row.Paso = 'Firewall'
+                    # 4. Firewall: restringir IPs antes de habilitar el agente
+                    $row.Paso = 'Firewall (IPs permitidas)'
                     $ruleset = $esxcli.network.firewall.ruleset
                     if ($AllowedIP) {
                         $current = @($ruleset.allowedip.list.Invoke(@{ rulesetid = 'snmp' }) |
@@ -227,7 +227,6 @@ try {
                             }
                         }
                     }
-                    $null = $ruleset.set.Invoke(@{ rulesetid = 'snmp'; enabled = $true })
 
                     # 5. Habilitar agente e inicio automatico con el host
                     $row.Paso = 'Habilitar SNMP'
@@ -235,9 +234,24 @@ try {
                     $service = Get-VMHostService -VMHost $vmhost -Server $server | Where-Object { $_.Key -eq 'snmpd' }
                     $null = Set-VMHostService -HostService $service -Policy On -Confirm:$false
 
+                    # En algunas versiones la regla "snmp" pertenece al servicio y se abre sola al
+                    # habilitarlo. Solo se activa manualmente si sigue cerrada.
+                    $row.Paso = 'Firewall (regla snmp)'
+                    Start-Sleep -Seconds 2
+                    $rule = $ruleset.list.Invoke(@{ rulesetid = 'snmp' })
+                    if ("$($rule.Enabled)" -ne 'true') {
+                        try {
+                            $null = $ruleset.set.Invoke(@{ rulesetid = 'snmp'; enabled = $true })
+                        }
+                        catch {
+                            if ("$_" -notmatch 'owned by system service') { throw }
+                        }
+                        $rule = $ruleset.list.Invoke(@{ rulesetid = 'snmp' })
+                    }
+                    $row.ReglaFirewall = "$($rule.Enabled)"
+
                     # Si el engine ID se genero al habilitar, los hashes cambian: recalcular
                     $row.Paso = 'Verificar hashes'
-                    Start-Sleep -Seconds 2
                     $newHash = Invoke-WithRetry { $snmp.hash.Invoke($hashArgs) }
                     if ($newHash.authhash -ne $hash.authhash -or $newHash.privhash -ne $hash.privhash) {
                         $users = "$SnmpUser/$($newHash.authhash)/$($newHash.privhash)/priv"
@@ -259,6 +273,10 @@ try {
                     if ("$($config.enable)" -ne 'true') {
                         $row.Estado  = 'REVISAR'
                         $row.Detalle = 'SNMP no aparece habilitado despues de configurarlo.'
+                    }
+                    elseif ($row.ReglaFirewall -ne 'true') {
+                        $row.Estado  = 'REVISAR'
+                        $row.Detalle = 'SNMP quedo habilitado, pero la regla de firewall snmp sigue cerrada.'
                     }
                 }
             }
