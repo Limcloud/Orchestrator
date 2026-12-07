@@ -1,0 +1,223 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<workflow xmlns="http://vmware.com/vco/workflow" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://vmware.com/vco/workflow http://vmware.com/vco/workflow/Workflow-v4.xsd" root-name="item0" object-name="Workflow:name=generic" id="88048730-6046-4a49-bf06-bc7055625359" version="1.0.0" api-version="6.0.0" allowed-operations="vfe" restartMode="1" resumeFromFailedMode="0">
+  <display-name><![CDATA[Generar Reporte Excel y Enviar por Correo]]></display-name>
+  <description><![CDATA[Genera un archivo Excel (.xlsx) con el módulo de PowerShell ImportExcel (acción com.tam.excel/generateExcelReport) y lo envía como adjunto por correo.
+
+Si no se envía dataJson, se usa como fuente de datos el inventario de VMs de los vCenter registrados (acción com.tam.excel/getVmInventoryRows).
+
+dataJson acepta:
+ - Un arreglo de objetos  -> una hoja:   [{"Name":"VM01","CPU":4}]
+ - Un objeto de arreglos   -> varias hojas: {"VMs":[...], "Hosts":[...]}]]></description>
+  <position y="20.0" x="100.0"/>
+  <input>
+    <param name="reportTitle" type="string">
+      <description><![CDATA[Título del reporte (se escribe en el Excel y en el correo)]]></description>
+    </param>
+    <param name="dataJson" type="string">
+      <description><![CDATA[Datos en JSON. Vacío = inventario de VMs]]></description>
+    </param>
+    <param name="vCenterFilter" type="string">
+      <description><![CDATA[Filtro opcional de vCenter cuando se usa el inventario de VMs]]></description>
+    </param>
+    <param name="fileName" type="string">
+      <description><![CDATA[Nombre del archivo .xlsx (opcional)]]></description>
+    </param>
+    <param name="toAddress" type="string">
+      <description><![CDATA[Destinatarios separados por coma]]></description>
+    </param>
+    <param name="ccAddress" type="string">
+      <description><![CDATA[Copia (opcional)]]></description>
+    </param>
+    <param name="subject" type="string">
+      <description><![CDATA[Asunto del correo (opcional)]]></description>
+    </param>
+    <param name="description" type="string">
+      <description><![CDATA[Texto adicional para el cuerpo del correo (opcional)]]></description>
+    </param>
+  </input>
+  <output>
+    <param name="excelFileName" type="string">
+      <description><![CDATA[Nombre del archivo enviado]]></description>
+    </param>
+  </output>
+  <attrib name="mailConfig" type="ConfigurationElement" read-only="false">
+    <value encoded="n"><![CDATA[dunes://service.dunes.ch/ConfigurationElement?id='fa498053-f288-431f-8875-8c1dca8f17a7'&dunesName='ConfigurationElement']]></value>
+    <description><![CDATA[Configuración SMTP (TAM/Excel/ExcelReportMailConfig)]]></description>
+  </attrib>
+  <attrib name="worksheetName" type="string" read-only="false">
+    <value encoded="n"><![CDATA[Datos]]></value>
+  </attrib>
+  <attrib name="tableStyle" type="string" read-only="false">
+    <value encoded="n"><![CDATA[Medium2]]></value>
+  </attrib>
+  <attrib name="reportData" type="string" read-only="false">
+    <value encoded="n"><![CDATA[]]></value>
+  </attrib>
+  <attrib name="excelResult" type="Properties" read-only="false"/>
+  <attrib name="excelAttachment" type="MimeAttachment" read-only="false"/>
+  <attrib name="emailBody" type="string" read-only="false">
+    <value encoded="n"><![CDATA[]]></value>
+  </attrib>
+
+  <!-- 1. Obtener datos -->
+  <workflow-item name="item0" out-name="item1" type="task">
+    <display-name><![CDATA[Obtener datos]]></display-name>
+    <script encoded="false"><![CDATA[if (dataJson && String(dataJson).trim().length > 0) {
+    // Validar que sea JSON antes de enviarlo a PowerShell
+    try {
+        JSON.parse(dataJson);
+    } catch (e) {
+        throw "dataJson no es un JSON válido: " + e;
+    }
+    reportData = String(dataJson);
+    System.log("Usando datos recibidos en dataJson.");
+} else {
+    System.log("dataJson vacío: se usará el inventario de VMs.");
+    reportData = System.getModule("com.tam.excel").getVmInventoryRows(vCenterFilter);
+}]]></script>
+    <in-binding>
+      <bind name="dataJson" type="string" export-name="dataJson"/>
+      <bind name="vCenterFilter" type="string" export-name="vCenterFilter"/>
+    </in-binding>
+    <out-binding>
+      <bind name="reportData" type="string" export-name="reportData"/>
+    </out-binding>
+    <position y="70.0" x="60.0"/>
+  </workflow-item>
+
+  <!-- 2. Generar Excel con PowerShell + ImportExcel -->
+  <workflow-item name="item1" out-name="item2" type="task">
+    <display-name><![CDATA[Generar Excel (PowerShell)]]></display-name>
+    <script encoded="false"><![CDATA[var title = reportTitle ? String(reportTitle) : "Reporte";
+var name = (fileName && String(fileName).length > 0)
+    ? String(fileName)
+    : title.replace(/[^A-Za-z0-9_\-]+/g, "_") + "_" + new Date().toISOString().slice(0, 10) + ".xlsx";
+
+// Orden de inputs de la acción: dataJson, fileName, worksheetName, title, tableStyle
+excelResult = System.getModule("com.tam.excel").generateExcelReport(reportData, name, worksheetName, title, tableStyle);
+
+if (!excelResult || !excelResult.get("base64")) {
+    throw "La acción generateExcelReport no devolvió contenido.";
+}
+System.log("Excel generado: " + excelResult.get("fileName") + " (" + excelResult.get("sizeBytes") + " bytes)");]]></script>
+    <in-binding>
+      <bind name="reportData" type="string" export-name="reportData"/>
+      <bind name="fileName" type="string" export-name="fileName"/>
+      <bind name="worksheetName" type="string" export-name="worksheetName"/>
+      <bind name="reportTitle" type="string" export-name="reportTitle"/>
+      <bind name="tableStyle" type="string" export-name="tableStyle"/>
+    </in-binding>
+    <out-binding>
+      <bind name="excelResult" type="Properties" export-name="excelResult"/>
+    </out-binding>
+    <position y="70.0" x="200.0"/>
+  </workflow-item>
+
+  <!-- 3. Base64 -> MimeAttachment -->
+  <workflow-item name="item2" out-name="item3" type="task">
+    <display-name><![CDATA[Crear adjunto]]></display-name>
+    <script encoded="false"><![CDATA[excelAttachment = System.getModule("com.tam.excel").base64ToMimeAttachment(
+    excelResult.get("base64"),
+    excelResult.get("fileName"),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+);
+excelFileName = excelAttachment.name;]]></script>
+    <in-binding>
+      <bind name="excelResult" type="Properties" export-name="excelResult"/>
+    </in-binding>
+    <out-binding>
+      <bind name="excelAttachment" type="MimeAttachment" export-name="excelAttachment"/>
+      <bind name="excelFileName" type="string" export-name="excelFileName"/>
+    </out-binding>
+    <position y="70.0" x="340.0"/>
+  </workflow-item>
+
+  <!-- 4. Cuerpo HTML -->
+  <workflow-item name="item3" out-name="item4" type="task">
+    <display-name><![CDATA[Construir cuerpo del correo]]></display-name>
+    <script encoded="false"><![CDATA[emailBody = System.getModule("com.tam.excel").buildExcelReportEmailBody(reportTitle, description, excelResult);]]></script>
+    <in-binding>
+      <bind name="reportTitle" type="string" export-name="reportTitle"/>
+      <bind name="description" type="string" export-name="description"/>
+      <bind name="excelResult" type="Properties" export-name="excelResult"/>
+    </in-binding>
+    <out-binding>
+      <bind name="emailBody" type="string" export-name="emailBody"/>
+    </out-binding>
+    <position y="70.0" x="480.0"/>
+  </workflow-item>
+
+  <!-- 5. Enviar correo -->
+  <workflow-item name="item4" out-name="item5" type="task">
+    <display-name><![CDATA[Enviar correo]]></display-name>
+    <script encoded="false"><![CDATA[var mailSubject = (subject && String(subject).length > 0)
+    ? String(subject)
+    : (reportTitle ? String(reportTitle) : "Reporte") + " - " + new Date().toLocaleDateString();
+
+System.getModule("com.tam.excel").sendEmailWithAttachments(
+    mailConfig,
+    toAddress,
+    ccAddress,
+    null,
+    mailSubject,
+    emailBody,
+    [excelAttachment]
+);]]></script>
+    <in-binding>
+      <bind name="mailConfig" type="ConfigurationElement" export-name="mailConfig"/>
+      <bind name="toAddress" type="string" export-name="toAddress"/>
+      <bind name="ccAddress" type="string" export-name="ccAddress"/>
+      <bind name="subject" type="string" export-name="subject"/>
+      <bind name="reportTitle" type="string" export-name="reportTitle"/>
+      <bind name="emailBody" type="string" export-name="emailBody"/>
+      <bind name="excelAttachment" type="MimeAttachment" export-name="excelAttachment"/>
+    </in-binding>
+    <out-binding/>
+    <position y="70.0" x="620.0"/>
+  </workflow-item>
+
+  <workflow-item name="item5" type="end" end-mode="0">
+    <position y="80.0" x="760.0"/>
+  </workflow-item>
+
+  <presentation>
+    <p-step>
+      <title><![CDATA[Reporte]]></title>
+      <p-group>
+        <title><![CDATA[Datos del reporte]]></title>
+        <p-param name="reportTitle">
+          <desc><![CDATA[Título del reporte]]></desc>
+          <p-qual kind="static" name="mandatory" type="boolean"><![CDATA[true]]></p-qual>
+          <p-qual kind="static" name="defaultValue" type="string"><![CDATA[Inventario de VMs]]></p-qual>
+        </p-param>
+        <p-param name="dataJson">
+          <desc><![CDATA[Datos en JSON (vacío = inventario de VMs)]]></desc>
+          <p-qual kind="static" name="mandatory" type="boolean"><![CDATA[false]]></p-qual>
+          <p-qual kind="static" name="maxStringLength" type="Number"><![CDATA[10000000]]></p-qual>
+        </p-param>
+        <p-param name="vCenterFilter">
+          <desc><![CDATA[Filtro de vCenter (opcional)]]></desc>
+        </p-param>
+        <p-param name="fileName">
+          <desc><![CDATA[Nombre del archivo .xlsx (opcional)]]></desc>
+        </p-param>
+      </p-group>
+      <p-group>
+        <title><![CDATA[Correo]]></title>
+        <p-param name="toAddress">
+          <desc><![CDATA[Destinatarios (separados por coma)]]></desc>
+          <p-qual kind="static" name="mandatory" type="boolean"><![CDATA[true]]></p-qual>
+        </p-param>
+        <p-param name="ccAddress">
+          <desc><![CDATA[Copia (opcional)]]></desc>
+        </p-param>
+        <p-param name="subject">
+          <desc><![CDATA[Asunto (opcional)]]></desc>
+        </p-param>
+        <p-param name="description">
+          <desc><![CDATA[Texto adicional (opcional)]]></desc>
+        </p-param>
+      </p-group>
+    </p-step>
+  </presentation>
+</workflow>

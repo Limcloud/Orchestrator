@@ -1,0 +1,10 @@
+{
+  "VMs": [
+    { "Name": "VM01", "CPU": 4, "MemoryGB": 8,  "Cluster": "CL-PROD-01" },
+    { "Name": "VM02", "CPU": 8, "MemoryGB": 16, "Cluster": "CL-PROD-02" }
+  ],
+  "Hosts": [
+    { "Host": "esxi01.midominio.com", "Cluster": "CL-PROD-01", "Version": "8.0.3" },
+    { "Host": "esxi02.midominio.com", "Cluster": "CL-PROD-02", "Version": "8.0.3" }
+  ]
+}
